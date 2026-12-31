@@ -22,6 +22,21 @@
 
 > 说明：网页里的 H.264 硬编依赖 WebCodecs，ArkWeb 是否支持需真机确认；不支持时手机页会自动退回 JPEG 链路（功能不受影响）。
 
+## 真机验证结果（2026-12-31）
+
+- 设备：华为 nova `CRS-AL00`（序列号 `7ED9K26611049180`），系统 HarmonyOS 7.0.0（`OpenHarmony-7.0.0.130`，API 26），与 DevEco Studio 26.0.1 自带 SDK 匹配
+- 签名：DevEco 自动签名成功（凭据在 `~/.ohos/config/`，工程内 `.sign/sign-config.json5`）；安装包 `com.ghz98315.phonecam` 安装并启动成功
+- **自签证书 wss 放行**：`onSslErrorEventReceive` → `handleConfirm()` 生效，App 内 Web 页能连上电脑端 `wss://192.168.3.2:8765`
+- **WebCodecs 可用**：真机实测 `codec: "h264"`、`h264_ready: true`，H.264 硬编推流成功进入 `OBS Virtual Camera`（1080×1920@30）
+- 停止/恢复：PhoneCam 虚拟摄像头与 OBS 虚拟摄像机互相停掉再开启，均能自动恢复
+- 待做：长时压测（≥10 分钟开播）、切前后台后 WebCodecs 是否会自动重建（掉回 JPEG 的现象待查）
+
+## 使用注意
+
+- **OBS 与 PhoneCam 不能同时启动虚拟摄像头**：PhoneCam 2.5.1 会在 OBS 停止虚拟摄像机后约 3 秒自动接管 `OBS Virtual Camera`，此时再在 OBS 点「启动虚拟摄像头」会报「启动输出失败」（OBS 日志 `starting virtual-output failed`）。只想在 OBS 里用画面 → 用 OBS「浏览器源」加载 `http://127.0.0.1:8765/live`；要用 OBS 自己的虚拟摄像头 → 先在 PhoneCam 控制台关闭「虚拟摄像头」开关（`--no-vcam` 亦可）再启 OBS。
+- **同一时刻只允许一台手机**：电脑端后连的会话会顶掉前一个（发 `replaced`）；用手机微信扫码打开 `/phone` 会顶掉 App 的会话，且微信内核不支持 WebCodecs，会退化成 JPEG 低帧率。验证 App 时不要同时用微信打开网页。
+- 手机 App 切到后台/锁屏会暂停推流，回到前台后自动恢复。
+
 ## 命令行编译（未签名 HAP）
 
 ```bat

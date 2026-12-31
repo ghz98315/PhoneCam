@@ -151,6 +151,8 @@ python tools\fake_phone.py --url wss://127.0.0.1:8765 --fps 20 --width 1280 --he
 
 **常见报错**：`OBS Virtual Camera 正被占用（通常是 OBS Studio 已开启「虚拟摄像机」）…` —— 就是 OBS 自己的虚拟摄像机还开着；按上面方式 B 第 1 步停止，或直接改用方式 A。
 
+**⚠ OBS「启动虚拟摄像头」报「启动输出失败」**：这是 OBS 与 PhoneCam 在抢 `OBS Virtual Camera` 驱动。PhoneCam 2.5.1 起会每 3 秒自动重新打开空闲的驱动（即「停止再开后能自动恢复」），所以你在 OBS 里点「停止虚拟摄像机」后，设备约 3 秒内就被 PhoneCam 拿回去了；此时再点 OBS 的「启动虚拟摄像头」，OBS 打不开驱动，报 `启动输出失败 / starting virtual-output failed`（OBS 日志里可见，弹窗里提 NVENC/AMD 是无关的通用提示）。两者**不能同时**以输出端打开同一个虚拟摄像头驱动。处理：① 只想在 OBS 里用手机画面 → 用方式 A（`/live` 浏览器源），OBS 里不要再点「启动虚拟摄像机」；② 要用 OBS 自己的虚拟摄像机对外输出 → 先在 PhoneCam 控制台把「虚拟摄像头」开关**关掉**释放驱动，再启 OBS 虚拟摄像机；③ 或启动 PhoneCam 时加 `--no-vcam` 彻底让出驱动。
+
 ### 2.9 H.264 硬件编码推流（2.4.0，解决高码率 / 低帧率）
 
 **为什么**：原链路每帧在手机端压成 JPEG（720×1280 约 100–120 KB/帧），30fps 就是 25–30 Mbps，Wi-Fi 传不动且手机 JPEG 编码占满主线程，实际只有 12 fps 左右却显示 11 Mbps。2.4.0 让手机改用系统自带的 **H.264 硬件编码器**（WebCodecs `VideoEncoder`），码率降到 **2–3 Mbps**，帧率随之抬到 25–30 fps。
@@ -412,7 +414,7 @@ Windows 首次监听端口时防火墙会询问，请允许「专用网络」；
 
 **Q5：控制台显示「虚拟摄像头不可用」/「OBS Virtual Camera 正被占用」**
 先看报错文案分两种：
-- **「OBS Virtual Camera 正被占用（通常是 OBS Studio 已开启「虚拟摄像机」）」**：驱动其实装好了，只是 OBS 自己正在用。到 OBS 底部「控件」点「停止虚拟摄像机」，PhoneCam 每 3 秒自动重探、会自动恢复（不用重启 PhoneCam）；或者干脆在 OBS 里用「浏览器源」加载 `http://localhost:8765/live`（见 2.8），完全不需要虚拟摄像头驱动。
+- **「OBS Virtual Camera 正被占用（通常是 OBS Studio 已开启「虚拟摄像机」）」**：驱动其实装好了，只是 OBS 自己正在用。到 OBS 底部「控件」点「停止虚拟摄像机」，PhoneCam 每 3 秒自动重探、会自动恢复（不用重启 PhoneCam）；或者干脆在 OBS 里用「浏览器源」加载 `http://localhost:8765/live`（见 2.8），完全不需要虚拟摄像头驱动。**注意反向也会冲突**：PhoneCam 接管驱动后，再在 OBS 点「启动虚拟摄像头」会报「启动输出失败」；两者只能一方占用（详见 2.8 末段）。
 - **「未找到可用虚拟摄像头驱动：未安装 OBS Virtual Camera 驱动…」**：本机确实没驱动。安装 [OBS Studio](https://obsproject.com/)（自带 OBS Virtual Camera 驱动）或 UnityCapture，然后重启 PhoneCam；没有驱动时预览、拍照、录制、MJPEG、`/live` 仍可用。
 > 注意：第三方的 **iVCam / e2eSoft iVCam** 是另一个独立的摄像头设备，与 `OBS Virtual Camera` 驱动无关，开不开都不影响 PhoneCam。
 
@@ -486,7 +488,7 @@ Windows 首次监听端口时防火墙会询问，请允许「专用网络」；
 - **美颜不含几何整形**：瘦脸、窄脸、大眼、鼻翼、下巴、法令纹/黑眼圈局部修正、美妆（口红眼影）与美体（小头长腿）均依赖人脸关键点/人体关键点模型（如 MediaPipe Face Landmarker），本版未引入模型；磨皮/美白/红润基于肤色掩膜，在光线不足或背景与肤色接近时效果会减弱，深色皮肤可能受掩膜误判影响。
 - **美颜在手机端计算**：耗手机 GPU/电量，电脑端不承担美颜算力；滤镜为全局色调，不是 LUT 文件。
 - **录制帧率**：MP4 按开始录制时测得的实际帧率作为 `-framerate` 写入，若录制期间手机帧率大幅波动，成片时长可能与实际秒数略有偏差。
-- **H.264 硬编的适用条件**：手机浏览器需支持 WebCodecs `VideoEncoder`（Android Chrome / Edge / Safari 16.4+；微信内置浏览器与部分国产定制浏览器不支持，自动回退 JPEG）；电脑端需有 ffmpeg；H.264 模式下画面经「手机硬编 → PC 软解 → MJPEG 再编码」两跳，CPU 占用主要在电脑端 ffmpeg（`-threads 2`）；解码失败或编码器报错时该次会话退回 JPEG 且不会自动重试（刷新手机页恢复）；H.264 仅覆盖视频，音频仍走 `PCA1` 独立分片。**真机 H.264 帧率/画质尚未在鸿蒙实机上压测**，目前仅在 Chrome（桌面假摄像头）与 ffmpeg 生成码流下验证。
+- **H.264 硬编的适用条件**：手机浏览器需支持 WebCodecs `VideoEncoder`（Android Chrome / Edge / Safari 16.4+；微信内置浏览器与部分国产定制浏览器不支持，自动回退 JPEG）；电脑端需有 ffmpeg；H.264 模式下画面经「手机硬编 → PC 软解 → MJPEG 再编码」两跳，CPU 占用主要在电脑端 ffmpeg（`-threads 2`）；解码失败或编码器报错时该次会话退回 JPEG 且不会自动重试（刷新手机页恢复）；H.264 仅覆盖视频，音频仍走 `PCA1` 独立分片。**真机已确认**：HarmonyOS 7.0（nova，API 26）上通过 ArkWeb 实测 WebCodecs `VideoEncoder` 可用、`codec=h264` 推流成功并进虚拟摄像头；长时压测尚未做。**单手机限制**：电脑端同一时刻只接受一路手机连接，新手机会顶掉旧手机（发 `replaced` 并关闭 4000）；手机微信扫码打开 `/phone` 也会顶掉 App 的会话，且微信内核不支持 WebCodecs，会被动退回 JPEG 链路。
 - **PWA 而非原生 App**：鸿蒙 NEXT 5.x 不能安装 APK；「添加到桌面」依赖浏览器的 PWA 支持，桌面图标与浏览器共享证书信任与站点数据，**不会自动发现电脑**（电脑 IP 变化后要重新输入新地址）。
 - **品牌图标**：`tools/make_icons.py` 生成，属静态资源；若改了图形需重新生成并重新打包 exe/安装包，旧安装的快捷方式图标要重新安装或手动刷新图标缓存才更新。
 - **证书为自签**：每个新手机/浏览器首次都要点一次信任提示（仅手机端 `/phone` 需要 HTTPS；本机桌面窗口走明文 HTTP，无提示）。
