@@ -23,7 +23,7 @@ import time
 import winreg
 
 APP_NAME = "PhoneCam"
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 EXE_NAME = "PhoneCam.exe"
 UNINST_NAME = "uninstall.exe"
 REG_UNINST = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam"
