@@ -273,7 +273,7 @@ struct Index {
           .onClick(() => {
             this.open();
           })
-        Button('原生模式（实验）')
+        Button('原生模式')
           .width('100%')
           .height(44)
           .fontSize(15)
@@ -316,6 +316,13 @@ struct Index {
       .width('100%')
       .margin({ top: 24 })
       .alignItems(HorizontalAlign.Start)
+
+      Text('v2.8.0 · 开发 Engine Dad')
+        .fontSize(12)
+        .fontColor('#64748B')
+        .width('100%')
+        .textAlign(TextAlign.Center)
+        .margin({ top: 28 })
 
       Blank()
     }

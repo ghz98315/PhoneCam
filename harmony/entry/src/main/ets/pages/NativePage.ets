@@ -158,11 +158,21 @@ struct NativePage {
         reject(new Error('没有可用相机'));
         return;
       }
+      // 优先后置摄像头；没有后置时退回任意内置设备，再退回第一个设备
       let dev = devices[0];
       for (let i = 0; i < devices.length; i++) {
-        if (devices[i].connectionType === camera.ConnectionType.CAMERA_CONNECTION_BUILT_IN) {
+        if (devices[i].connectionType === camera.ConnectionType.CAMERA_CONNECTION_BUILT_IN
+          && devices[i].cameraPosition === camera.CameraPosition.CAMERA_POSITION_BACK) {
           dev = devices[i];
           break;
+        }
+      }
+      if (dev.cameraPosition !== camera.CameraPosition.CAMERA_POSITION_BACK) {
+        for (let i = 0; i < devices.length; i++) {
+          if (devices[i].connectionType === camera.ConnectionType.CAMERA_CONNECTION_BUILT_IN) {
+            dev = devices[i];
+            break;
+          }
         }
       }
       const cap = cm.getSupportedOutputCapability(dev, camera.SceneMode.NORMAL_PHOTO);
@@ -737,7 +747,7 @@ struct NativePage {
 
   build() {
     Column() {
-      Text('原生模式（阶段二）')
+      Text('原生模式')
         .fontSize(22)
         .fontWeight(FontWeight.Bold)
         .fontColor('#F8FAFC')
