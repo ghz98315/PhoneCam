@@ -118,7 +118,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 392px;gap:18px;padding:18p
 .card-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
 .card h3 .sub{color:var(--dim);font-weight:400;margin-left:6px;font-size:12px}
 .meta{margin:6px 0 0;font-size:12.5px;color:var(--muted);line-height:1.55;word-break:break-all}
-.meta.err{color:#fca5a5}
+.meta.err{color:#fca5a5;white-space:pre-line}
 .meta b{color:#d7e3f0;font-weight:500}
 .mono{font-family:"Cascadia Code",Consolas,ui-monospace,monospace;font-size:12px}
 
@@ -309,6 +309,7 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
         <label class="switch"><input type="checkbox" id="swVcam"><span class="sl"></span></label>
       </div>
       <p class="meta" id="vcamMeta">检测中…</p>
+      <button class="btn" id="btnVcamRetry" style="display:none;margin-top:8px">重新检测</button>
       <div class="setcol">
         <div class="head"><label>输出画面</label></div>
         <div class="seg" id="segVmode">
@@ -559,6 +560,7 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
     $("vcamName").textContent = vcam.device ? "· " + vcam.device : "";
     sw.checked = !!vcam.enabled;
     sw.disabled = vcam.available === false;
+    $("btnVcamRetry").style.display = (vcam.available === false) ? "" : "none";
     if (vcam.available === false){
       $("vcamMeta").className = "meta err"; $("vcamMeta").textContent = vcam.error || "未检测到虚拟摄像头驱动";
     } else if (vcam.available == null){
@@ -691,6 +693,16 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
     var on = this.checked;
     var r = await control({ action:"vcam", on:on });
     if (!r.ok) this.checked = !on;
+    poll();
+  });
+  $("btnVcamRetry").addEventListener("click", async function(){
+    this.disabled = true;
+    var r = await control({ action:"vcam_reprobe" });
+    this.disabled = false;
+    if (r && r.ok){
+      if (r.available) toast("虚拟摄像头已恢复可用，打开右上角开关即可使用");
+      else toast("仍被占用或驱动不可用，请按提示处理");
+    }
     poll();
   });
   $("btnRec").addEventListener("click", async function(){

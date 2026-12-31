@@ -480,6 +480,8 @@ class Hub:
         action = str(payload.get("action") or "")
         if action == "vcam":
             return self.set_vcam(bool(payload.get("on")))
+        if action == "vcam_reprobe":
+            return self.vcam.request_reprobe()
         if action == "record":
             if payload.get("on"):
                 r = self.recorder.start()
@@ -519,6 +521,8 @@ class Hub:
             return {"ok": False, "error": v.error or "虚拟摄像头不可用"}
         v.enabled = bool(on)
         v.auto_enable = bool(on)   # 手动关闭后，驱动恢复也不再自动开
+        if on:
+            v._next_retry = 0.0    # 立即打开设备，不用等重试周期
         with self.cond:
             self.cond.notify_all()
         log("虚拟摄像头已%s" % ("开启" if on else "关闭"))

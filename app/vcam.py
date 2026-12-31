@@ -32,10 +32,11 @@ def mode_size(mode):
 
 
 OBS_OCCUPIED_HINT = (
-    "OBS Virtual Camera 正被占用（通常是 OBS Studio 已开启「虚拟摄像机」）。"
-    "处理：① 在 OBS 底部「控件」里点「停止虚拟摄像机」，本程序每 3 秒自动重试、会自动恢复，无需重启；"
-    "② 如果只是想把手机画面放进 OBS：在 OBS 加「浏览器源」，地址填 http://127.0.0.1:8765/live"
-    "（不占用虚拟摄像头驱动，可与 OBS 自己的虚拟摄像机同时使用）。"
+    "OBS Virtual Camera 被占用：OBS Studio 里正开着「虚拟摄像机」（同一个驱动同一时间只能给一个程序用）。\n"
+    "请二选一：\n"
+    "① 想让 PhoneCam 当系统摄像头（腾讯会议 / 直播伴侣等）：到 OBS 底部「控件」点「停止虚拟摄像机」（OBS 不用关），"
+    "等 3 秒本页自动恢复，再打开右上角开关。\n"
+    "② 只想在 OBS 里用手机画面：不用管这个提示，在 OBS 加「浏览器源」，地址填 http://127.0.0.1:8765/live（不占用虚拟摄像头驱动）。"
 )
 OBS_MISSING_HINT = "未安装 OBS Virtual Camera 驱动（安装 OBS Studio 后即可用）"
 UNITY_MISSING_HINT = "未安装 UnityCapture 驱动"
@@ -85,11 +86,33 @@ class VirtualCamManager:
         self._size = None
         self._last_seq = 0
         self._next_retry = 0.0
+        self._probe_lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name="vcam", daemon=True)
 
     # ---------------------------------------------------------------- 探测
     def probe(self):
-        """探测本机是否有可用的虚拟摄像头后端（按默认横屏尺寸试开），不改变 enabled 状态。"""
+        """探测本机是否有可用的虚拟摄像头后端（按默认横屏尺寸试开），不改变 enabled 状态。
+        加锁：vcam 线程与「重新检测」按钮（HTTP 线程）可能同时探测同一设备。
+        设备已由本程序打开（正常输出中）时直接视为可用——此时再试开会和自己冲突并被误判为「被占用」。"""
+        with self._probe_lock:
+            if self._cam is not None:
+                self.available = True
+                self.probed = True
+                self.error = ""
+                return
+            self._probe_locked()
+
+    def request_reprobe(self):
+        """控制台「重新检测」按钮：立即重探一次驱动，不必等 3 秒重试周期。"""
+        self._next_retry = 0.0
+        self.probe()
+        if self.available and self.auto_enable and not self.enabled:
+            with self.hub.cond:
+                self.enabled = True
+                self.hub.cond.notify_all()
+        return {"ok": True, "available": bool(self.available), "error": self.error}
+
+    def _probe_locked(self):
         try:
             import pyvirtualcam  # noqa: F401
         except Exception:
@@ -204,6 +227,7 @@ class VirtualCamManager:
                     if self.available:
                         log("虚拟摄像头恢复可用：%s（后端 %s）" % (self.device, self.backend))
                         if self.auto_enable:
+                            self._next_retry = 0.0   # 立即打开设备
                             with hub.cond:
                                 self.enabled = True
                                 hub.cond.notify_all()
@@ -215,6 +239,12 @@ class VirtualCamManager:
                     if not self.enabled:
                         if self._cam is not None:
                             break  # 去关闭
+                        if self.available is False:
+                            # 驱动不可用（如被 OBS 虚拟摄像机占用）：到点退出内层，回外层做 probe 重探
+                            if time.time() >= self._next_retry:
+                                break
+                            hub.cond.wait(0.2)
+                            continue
                         hub.cond.wait(0.5)
                         continue
                     if self._cam is not None and (self._mode != mode or self._size != size):

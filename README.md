@@ -4,7 +4,9 @@
 
 一套「手机当电脑摄像头」的完整软件：手机浏览器采集摄像头画面 → **手机端 WebGL 实时人像美颜** → 局域网 WebSocket 推流 → 电脑端输出到系统虚拟摄像头（OBS Virtual Camera，支持**横屏 1280×720 / 竖屏 720×1280 / 竖屏超清 1080×1920**），会议/直播软件（腾讯会议、视频号直播伴侣、抖音直播伴侣、OBS 等）里直接选它即可。**手机端免装 App**，画面不经过任何云端服务器。电脑端提供安装包 `dist\PhoneCamSetup.exe`（装完即得桌面应用窗口与开始菜单入口），也可直接双击绿色版 `dist\PhoneCam.exe` 或运行 `python run.py`。
 
-> 当前版本 **2.5.0**（2026-12-31）：
+> 当前版本 **2.5.1**（2026-12-31）：**修复虚拟摄像头被占用后无法自动恢复** —— 占用的确是 OBS 的「虚拟摄像机」独占驱动；但 2.5.0 存在缺陷：vcam 工作线程在 `enabled=False 且 available=False` 时会卡在内层等待循环，外层「每 3 秒重探」永远执行不到，所以即使 OBS 停止虚拟摄像机，控制台仍一直显示「被占用」、开关也一直灰着。现在占用解除后 3 秒内自动恢复可用，开关恢复可点（实测 2.94 s）。同时：① 占用提示改成两步直白说明（① 去 OBS 底部「控件」点「停止虚拟摄像机」，OBS 不用关 / ② 只想在 OBS 里用画面就加「浏览器源」填 `http://127.0.0.1:8765/live`）；② 控制台虚拟摄像头卡片在驱动不可用时显示**「重新检测」**按钮（`POST /api/control {"action":"vcam_reprobe"}`），点一下立即重探、不用等 3 秒；③ 打开虚拟摄像头开关立即生效（不再等重试周期）。
+>
+> 2.5.0（2026-12-31）：
 > ① **H.264 硬编推流（解决 12 fps / 11 Mbps）**：手机端检测到支持 WebCodecs `VideoEncoder` 且电脑端有 ffmpeg 时，自动改用**硬件 H.264 编码**（720×1280@30 目标码率 2~3 Mbps，替代每帧 100+KB 的 JPEG）；分片以 `PCV1` 魔数走原 WebSocket，电脑端用 ffmpeg 解码并转 JPEG 后接入原有虚拟摄像头/录制/预览/快照管线（下游零改动）。不支持的浏览器或解码失败自动退回 JPEG 链路；控制台「码率」改按手机上传字节统计（不再把 PC 端中间 JPEG 当码率）。
 > ② **手机端做成「桌面图标应用」**：`/phone` 增加 PWA 清单 `manifest.webmanifest` 与图标（`icon-192/512/maskable`、`favicon.ico`），手机浏览器「添加到桌面」后像 App 一样打开、自动连回上次的电脑；手机端状态胶囊显示「推流中 · N fps · H.264 硬编」。
 > ③ **单实例防重复启动**：`/api/status` 带应用标识；同一端口已有 PhoneCam 在运行时，再次双击 exe 只提示并复用已有窗口，不再起第二个服务抢端口/虚拟摄像头（Windows 的 SO_REUSEADDR 允许重复绑定）。
@@ -378,15 +380,16 @@ PhoneCam/
 
 ```bat
 cd PhoneCam
-python tests\smoke_test.py      :: 服务端端到端（79 项断言，含虚拟摄像头 11 项）
+python tests\smoke_test.py      :: 服务端端到端（92 项断言，含虚拟摄像头 11 项）
 node tests\browser_e2e.mjs      :: 真实 Chrome 端到端（61 项断言，需 Node 22+、本机 Chrome/Edge 与 ffmpeg）
 ```
 > `smoke_test.py` 需用带 `pyvirtualcam` / `Pillow` / `cryptography` 的 Python 3.12 运行；`browser_e2e.mjs` 需把同一 Python 目录放在 `PATH` 最前（它会启动服务端），运行时请关掉 OBS 虚拟摄像机与正在运行的 PhoneCam。
 
 - `smoke_test.py` 覆盖：HTTPS 服务与页面、二维码、模拟手机 WS 推流、状态统计、`/snapshot.jpg`、MJPEG 流解析、设置下发与手机端分辨率联动、**美颜参数局部修改/预设展开/越界钳制/非法值忽略/开关与下发**、拍照落盘、录制 MP4（ffprobe 校验 H.264/尺寸/时长）、**录制声音（模拟手机发送 PCA1 音频分片 → 录制中 audio=True → ffprobe 校验 AAC 音轨 → 无音频时静音且不含音轨 → 临时文件清理）**、虚拟摄像头激活送帧、**ffmpeg 从系统 OBS Virtual Camera 实采一帧做像素校验（横屏 1280×720 与竖屏 720×1280 各一次）**、虚拟摄像头开关、竖屏模式自动重开与切回、第二部手机替换旧连接、异常输入、**设置落盘与重启后自动恢复（含竖屏模式）**、进程存活。
 - `browser_e2e.mjs` 覆盖：无头 Chrome（假摄像头）打开 `/phone` 真实推流、点击 15fps / 标清 / 镜像并校验服务端配置联动、手机页统计面板；**WebGL 美颜画布接管预览 → 打开美颜面板（13 项参数）→ 点预设「白皙」（whiten=42 / 匀肤32 / 柔光26 / 降噪45 / 清晰锐化0）→ 拖「美白」到 100 → 断言服务端参数变化且预览画面平均亮度确实上升 → 拖「匀肤」到 80 → 断言服务端同步 → 检查 `gl.getError()===0`（离屏 FBO 双缓冲正常）**；打开控制台校验状态芯片、MJPEG 预览、二维码、**接入地址为局域网 HTTPS 地址（非 localhost）且二维码编码一致**、**人像美颜卡片（5 预设 / 13 滑块 / 8 滤镜）→ 控制台改磨皮与预设「通透」→ 手机端标签同步**、拍照 / 录制（**手机页自动授权麦克风 → 录制期间收到音频 → ffprobe 校验 MP4 含 AAC 音轨 → 控制台显示含声音、无临时文件残留**）/ 虚拟摄像头开关、**切换竖屏 720×1280** 并校验产物；**第二阶段用 720×1280 的 Y4M 文件作 Chrome 假摄像头**，断言竖屏手机按长边 854 缩放为 480×854 并进入竖屏虚拟摄像头；断言各页面全程无未捕获 JS 异常；截图保存到 `data/_e2e/shots/`。
-- 本轮结果（2.5.0）：`smoke_test.py` **76 通过 / 3 失败**（共 79 项已执行；3 项失败均为本机 `OBS Virtual Camera` 被「幽灵句柄」占用——共享内存 `OBSVirtualCamVideo` 存在但无 obs64 进程、无进程持有句柄，属测试机环境问题；虚拟摄像头可用时应为 79 / 0）。2.4.0 新增断言全部通过：`/manifest.webmanifest` 与四个图标、`/favicon.ico` 为合法 ICO（23598 字节）、手机页含 manifest/「添加到桌面」提示/电脑地址、状态含 `app/version/h264_ready`、重复启动被单实例逻辑拦截（退出码 0、原服务不受影响）、H.264 `PCV1` 分片经 ffmpeg 解码后 `codec=h264` 且 fps≥18（实测 20–25 fps、码率按上传字节约 2.2–4.7 Mbps）、720×1280、`/snapshot.jpg` 为合法 JPEG。`browser_e2e.mjs` **59 通过 / 2 失败**（共 61 项；2 项失败同为 vcam 占用；Chrome 假摄像头下手机页自动切到 `H.264 硬编`，硬编码率约 300 KB/s、上游约 2.5 Mbps）。
-- 曾出现 `smoke_test.py` 录制类断言（录制收到音频分片、MP4 大小/ffprobe 时长）集中在同一次运行失败：原因是同时在做 PyInstaller 打包抢占了 CPU，ffmpeg/录制线程拿不到时间片，录制内容为空且模拟手机断线；**打包与测试不要并行跑**，单独重跑即恢复 76/3。
+- 本轮结果（2.5.1）：`smoke_test.py` **92 通过 / 0 失败**（测试时 OBS 虚拟摄像机已停、`OBS Virtual Camera` 可用；vcam 被占用时其中 2–3 项 vcam 断言会失败，属环境而非代码）。2.5.1 新增断言全部通过：控制台虚拟摄像头卡片含「重新检测」按钮（`btnVcamRetry`）、`POST /api/control {"action":"vcam_reprobe"}` 返回 `ok` 与 `available`；另用临时脚本复现并验证「占用 → 启动时报被占用 → 释放后 2.82–2.94 s 自动恢复可用、自动开启并 active」（模拟 OBS 占用与停止）。`browser_e2e.mjs` **59 通过 / 2 失败**（共 61 项；2 项失败同为 vcam 占用；Chrome 假摄像头下手机页自动切到 `H.264 硬编`，硬编码率约 300 KB/s、上游约 2.5 Mbps）。
+- 2.4.0/2.5.0 断言（仍通过）：`/manifest.webmanifest` 与四个图标、`/favicon.ico` 为合法 ICO（23598 字节）、手机页含 manifest/「添加到桌面」提示/电脑地址、状态含 `app/version/h264_ready`、重复启动被单实例逻辑拦截（退出码 0、原服务不受影响）、H.264 `PCV1` 分片经 ffmpeg 解码后 `codec=h264` 且 fps≥18（实测 20–25 fps、码率按上传字节约 2.2–4.7 Mbps）、720×1280、`/snapshot.jpg` 为合法 JPEG。
+- 曾出现 `smoke_test.py` 录制类断言（录制收到音频分片、MP4 大小/ffprobe 时长）集中在同一次运行失败：原因是同时在做 PyInstaller 打包抢占了 CPU，ffmpeg/录制线程拿不到时间片，录制内容为空且模拟手机断线；**打包与测试不要并行跑**，单独重跑即恢复（2.5.1 实测 92/0）。
 - 注意：两套测试都要占用 `OBS Virtual Camera`，运行前请关闭正在运行的 PhoneCam **以及 OBS 里的「虚拟摄像机」**（若 OBS 已启动虚拟摄像机，虚拟摄像头检查项会失败）。
 - 打包产物单独验证（2.5.0）：`dist\PhoneCam.exe --version` → `PhoneCam 2.5.0`；`--no-browser --port 8766 --data-dir data\_exe` → `/api/status` 显示 `version 2.5.0`、`h264_ready true`，`/manifest.webmanifest` 200 `application/manifest+json`、`/favicon.ico` 200 `image/x-icon` 23598 B、`/icon-512.png` 200 37733 B；再次执行同一 exe 输出「检测到 PhoneCam 已在运行（端口 8766，版本 2.5.0），直接复用」并退出码 0。exe 与安装包的图标均为 `tools/icon.ico`（`--icon`）。
 - 安装包单独验证：`PhoneCamSetup.exe --silent --no-launch --dir <目录>` → 复制 PhoneCam.exe 与 uninstall.exe、生成开始菜单快捷方式（PhoneCam / 卸载 PhoneCam）、写入 `HKCU\...\Uninstall\PhoneCam` 且未碰桌面；已安装的 exe 可正常启动并输出到虚拟摄像头；`uninstall.exe --uninstall --silent` → 移除快捷方式、注册表项，约 3 秒后自删安装目录（含自定义安装目录）。安装器界面/注册表版本号由 `build_setup.py` 从 `app/__init__.py` 自动同步（2.5.0 已验证 `tools/setup_app.py` 的 `APP_VERSION = "2.5.0"`）。

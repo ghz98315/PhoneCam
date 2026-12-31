@@ -204,6 +204,12 @@ def main():
               "被占用" in e_occ and "停止虚拟摄像机" in e_occ and "/live" in e_occ, e_occ[:60])
         check("虚拟摄像头报错分类：未安装驱动 → 提示安装 OBS Studio / UnityCapture",
               "未安装 OBS Virtual Camera" in e_mis and "未安装 UnityCapture" in e_uni, e_mis[:60])
+        code, ct, console_body = http_raw("/")
+        check("控制台虚拟摄像头卡片带「重新检测」按钮（占用解除后可立即重探）",
+              code == 200 and b"btnVcamRetry" in console_body and "重新检测".encode("utf-8") in console_body, ct)
+        r_rep = control({"action": "vcam_reprobe"})
+        check("控制 API：vcam_reprobe 立即重探虚拟摄像头并返回可用性",
+              r_rep.get("ok") is True and isinstance(r_rep.get("available"), bool), str(r_rep)[:90])
         code, ct, body = http_raw("/api/qr.svg?data=" + urllib.parse.quote("https://192.168.3.2:8765/phone"))
         check("GET /api/qr.svg 返回二维码 SVG", code == 200 and b"<svg" in body and ct.startswith("image/svg+xml"), ct)
         code, j = http_json("/nope")
