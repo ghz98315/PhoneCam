@@ -3,6 +3,7 @@ import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { camera } from '@kit.CameraKit';
 import { image } from '@kit.ImageKit';
 import { webSocket } from '@kit.NetworkKit';
+import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -26,7 +27,7 @@ struct NativePage {
   @State statFps: number = 0;
   @State statKbps: number = 0;
   @State errText: string = '';
-  @State audioTipShown: boolean = false;
+  @State recordingAudio: boolean = false;
 
   private ws: webSocket.WebSocket | null = null;
   private hbTimer: number = -1;
@@ -54,6 +55,8 @@ struct NativePage {
   private lastHbMs: number = 0;
   private wsRetries: number = 0;
   private reconnectTimer: number = -1;
+  private audioCap: audio.AudioCapturer | null = null;
+  private recording: boolean = false;
   private framesSent: number = 0;
   private loopReads: number = 0;
   private loopRejects: number = 0;
@@ -131,7 +134,7 @@ struct NativePage {
       }
       try {
         const at = abilityAccessCtrl.createAtManager();
-        at.requestPermissionsFromUser(ctx, ['ohos.permission.CAMERA']).then(() => {
+        at.requestPermissionsFromUser(ctx, ['ohos.permission.CAMERA', 'ohos.permission.MICROPHONE']).then(() => {
           resolve(); // 未授权时 openCamera 会报错并呈现
         }).catch(() => {
           resolve();
@@ -257,6 +260,7 @@ struct NativePage {
     }
     this.stopped = true;
     this.wsOpen = false;
+    this.stopAudio();
     if (this.hbTimer >= 0) {
       clearInterval(this.hbTimer);
       this.hbTimer = -1;
@@ -396,9 +400,14 @@ struct NativePage {
       if (msg['mirror'] !== undefined) {
         this.mirror = msg['mirror'] === 'true';
       }
-    } else if (t === 'record' && String(msg['on']) === 'true' && !this.audioTipShown) {
-      this.audioTipShown = true;
-      this.statusText = '运行中 · 录音将在阶段三支持';
+    } else if (t === 'record') {
+      // 录制开关：true → 启动麦克风 PCM 上传（PCA1+0x01）；false → 停止
+      const on = String(msg['on']) === 'true';
+      if (on && !this.recording) {
+        this.startAudio();
+      } else if (!on && this.recording) {
+        this.stopAudio();
+      }
     } else if (t === 'replaced') {
       this.fail('已被另一部手机替换');
     } else if (t === 'bye') {
@@ -558,8 +567,82 @@ struct NativePage {
     });
   }
 
-  private maybeStats(): void {
-    const now = Date.now();
+  /** 启动麦克风采集：48kHz/16bit/单声道 PCM → PCA1+0x01 分片上传（电脑端合成 WAV） */
+  private startAudio(): void {
+    if (this.audioCap !== null || !this.wsOpen) {
+      return;
+    }
+    const streamInfo: audio.AudioStreamInfo = {
+      samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_48000,
+      channels: audio.AudioChannel.CHANNEL_1,
+      sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE,
+      encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW
+    };
+    const capInfo: audio.AudioCapturerInfo = {
+      source: audio.SourceType.SOURCE_TYPE_MIC,
+      capturerFlags: 0
+    };
+    const opts: audio.AudioCapturerOptions = {
+      streamInfo: streamInfo,
+      capturerInfo: capInfo
+    };
+    audio.createAudioCapturer(opts).then((cap: audio.AudioCapturer) => {
+      this.audioCap = cap;
+      cap.on('readData', (buffer: ArrayBuffer) => {
+        if (!this.recording || !this.wsOpen || !this.ws) {
+          return;
+        }
+        // PCA1 + 0x01（PCM 标志）+ 裸 PCM 数据
+        const merged = new Uint8Array(5 + buffer.byteLength);
+        merged[0] = 0x50; // P
+        merged[1] = 0x43; // C
+        merged[2] = 0x41; // A
+        merged[3] = 0x31; // 1
+        merged[4] = 0x01;
+        merged.set(new Uint8Array(buffer), 5);
+        this.ws.send(merged.buffer as Object as ArrayBuffer).catch(() => {
+          this.wsOpen = false;
+        });
+        this.bytesSent += buffer.byteLength;
+      });
+      cap.start().then(() => {
+        this.recording = true;
+        this.recordingAudio = true;
+        hilog.info(DOMAIN, TAG, 'audio cap start');
+        this.statusText = '运行中 · 麦克风录音中';
+      }).catch((e: BusinessError) => {
+        hilog.warn(DOMAIN, TAG, 'audio start fail %{public}s', this.errMsg(e));
+        this.releaseAudio(cap);
+      });
+    }).catch((e: BusinessError) => {
+      hilog.warn(DOMAIN, TAG, 'createAudioCapturer fail %{public}s', this.errMsg(e));
+    });
+  }
+
+  private stopAudio(): void {
+    const cap = this.audioCap;
+    this.audioCap = null;
+    this.recording = false;
+    this.recordingAudio = false;
+    if (cap === null) {
+      return;
+    }
+    cap.stop().then(() => {
+      this.releaseAudio(cap);
+    }).catch(() => {
+      this.releaseAudio(cap);
+    });
+    if (this.wsOpen) {
+      this.statusText = '运行中';
+    }
+  }
+
+  private releaseAudio(cap: audio.AudioCapturer): void {
+    cap.release().catch(() => {
+    });
+  }
+
+  private maybeStats(): void {    const now = Date.now();
     if (this.lastStatMs === 0) {
       this.lastStatMs = now;
       this.statFpsAcc = 0;

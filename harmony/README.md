@@ -29,7 +29,8 @@
 ### 当前限制（阶段三待做）
 
 - 原生模式走 **JPEG 链路**：720×1280 约 8fps（受 NV21→PixelMap→JPEG 逐帧转码 ~60–130ms 限制），H.264 硬编需阶段三 AVCodec
-- 无麦克风音频（阶段三 AudioCapturer）、无美颜
+- ~~无麦克风音频~~：已完成（AudioCapturer 48kHz/16bit/单声道 PCM → `PCA1`+`0x01` 分片 → 电脑端 WAV 合流转 AAC，真机验证录制含声音）
+- 无美颜
 - `release` 之外的释放路径遵循「读→转→释放」串行原则，勿并发持有 Image
 
 `entry/src/main/ets/pages/Index.ets` 目前是一个壳：
@@ -101,5 +102,5 @@ harmony/
 ## 后续阶段（Roadmap）
 
 - ~~**阶段二 原生采集**~~：已完成（2027-01-01，Camera Kit → JPEG 推流，真机端到端验证通过）
-- **阶段三 原生硬编**：AVCodec VideoEncoder（surface 模式）输出 H.264 → AVCC 转 Annex-B → `PCV1` 分片；AudioCapturer + AAC → `PCA1` 分片；美颜着色器移植到 OpenGL ES
+- **阶段三（部分完成）**：~~AudioCapturer 麦克风音频~~ 已完成（PCM → `PCA1`+`0x01` → WAV 合流）；剩余 AVCodec H.264 硬编推流（对齐 PWA 的 H.264 链路）、美颜着色器移植到 OpenGL ES
 - 其他：扫码获取电脑地址（Scan Kit）、自动发现（UDP 广播）

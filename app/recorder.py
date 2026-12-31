@@ -26,6 +26,18 @@ import time
 from .log import log
 
 AUDIO_MAGIC = b"PCA1"      # 音频二进制帧前缀（与 web/phone.html 约定）
+AUDIO_PCM_FLAG = 0x01      # 鸿蒙原生 PCM 分片标志字节（紧随 PCA1）
+
+
+def _wav_header():
+    """44 字节标准 PCM WAV 头（48000Hz / 16bit / 单声道），尺寸字段先占位、停止录制时回填。"""
+    import struct
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 0xFFFFFFFF, b"WAVE",
+        b"fmt ", 16, 1, 1, 48000, 96000, 2, 16,
+        b"data", 0xFFFFFFFF,
+    )
 
 
 class Recorder:
@@ -43,6 +55,8 @@ class Recorder:
         self._last_seq = 0
         self._audio_fp = None
         self._audio_path = None
+        self._audio_base = None
+        self._audio_wav = False    # 音频临时文件是否为 WAV（鸿蒙原生 PCM）
         self._audio_bytes = 0
         self.has_audio = None      # 最近一次录制成片是否含音轨（None=未录过）
         self.mode = "mjpeg"        # 当前/最近一次录制模式："h264"（直存不转码）或 "mjpeg"（转码）
@@ -162,18 +176,16 @@ class Recorder:
                 proc = self._spawn(ff, fps, use_h264, path)
             except Exception as e:
                 return {"ok": False, "error": "启动 ffmpeg 失败：%s" % e}
-            # 音频临时文件：录制期间按到达顺序追加手机端发来的音频容器分片
-            audio_path = (path[:-4] if path.lower().endswith(".mp4") else path) + ".audio.webm"
+            # 音频临时文件：惰性创建——收到首个音频分片时按格式落盘
+            # （浏览器 WebM/Opus → .audio.webm；鸿蒙原生 PCM → .audio.wav，见 feed_audio）
+            self._audio_base = (path[:-4] if path.lower().endswith(".mp4") else path) + ".audio"
             audio_fp = None
-            try:
-                audio_fp = open(audio_path, "wb")
-            except Exception as e:
-                audio_path = None
-                log("无法创建音频临时文件：%s（本次录制无声音）" % e)
+            audio_path = None
             with self.hub.cond:
                 self._last_seq = self.hub.jpeg_seq
             self._audio_fp = audio_fp
             self._audio_path = audio_path
+            self._audio_wav = False
             self._audio_bytes = 0
             self.has_audio = None
             self._proc = proc
@@ -216,17 +228,49 @@ class Recorder:
                 self.error = "写入 H.264 录制流失败：%s" % e
                 self._writing = False
 
+    def _open_audio(self, ext: str):
+        """惰性创建音频临时文件（首次收到音频分片时调用）。"""
+        try:
+            path = self._audio_base + ext
+            self._audio_fp = open(path, "wb")
+            self._audio_path = path
+        except Exception as e:
+            self._audio_fp = None
+            self._audio_path = None
+            log("无法创建音频临时文件：%s（本次录制无声音）" % e)
+
     def feed_audio(self, payload: bytes):
-        """接收手机端音频分片：`PCA1` + 容器字节（WebM/Opus、WAV 等，由 ffmpeg 按内容识别）。"""
+        """接收手机端音频分片。
+
+        - 浏览器：`PCA1` + WebM/Opus 分片，按序写入 .audio.webm（ffmpeg 按内容识别）
+        - 鸿蒙原生：`PCA1` + 0x01 + 裸 PCM（48000Hz/16bit/单声道），首次到达时写
+          WAV 头并落盘 .audio.wav，停止录制时回填 RIFF 尺寸（0x01 与 WebM 的
+          EBML 首字节 0x1A 永不冲突）
+        """
         if len(payload) <= len(AUDIO_MAGIC) or len(payload) > 262144 or not payload.startswith(AUDIO_MAGIC):
             return
         data = payload[len(AUDIO_MAGIC):]
         with self._lock:
-            if not self._writing or not self.active or self._audio_fp is None:
+            if not self._writing or not self.active:
                 return
             try:
-                self._audio_fp.write(data)
-                self._audio_bytes += len(data)
+                if data[:1] == b"\x01" and len(data) >= 1:
+                    pcm = data[1:]
+                    if self._audio_fp is None:
+                        self._open_audio(".wav")
+                        if self._audio_fp is None:
+                            return
+                        self._audio_fp.write(_wav_header())
+                        self._audio_wav = True
+                    self._audio_fp.write(pcm)
+                    self._audio_bytes += len(pcm)
+                else:
+                    if self._audio_fp is None:
+                        self._open_audio(".webm")
+                        if self._audio_fp is None:
+                            return
+                    self._audio_fp.write(data)
+                    self._audio_bytes += len(data)
             except Exception as e:
                 self.error = "写入音频失败：%s" % e
 
@@ -266,6 +310,18 @@ class Recorder:
                 audio_fp.close()
             except Exception:
                 pass
+        # WAV（鸿蒙原生 PCM）：回填 RIFF/data 尺寸字段，否则 ffmpeg 读到的是坏头
+        if audio_path and self._audio_wav and os.path.exists(audio_path) and os.path.getsize(audio_path) >= 44:
+            import struct
+            total = os.path.getsize(audio_path)
+            try:
+                with open(audio_path, "r+b") as f:
+                    f.seek(4)
+                    f.write(struct.pack("<I", total - 8))
+                    f.seek(40)
+                    f.write(struct.pack("<I", total - 44))
+            except Exception as e:
+                log("回填 WAV 尺寸失败：%s" % e)
         # 有音频则做第二遍合成（视频流原样复制，音频转 AAC；失败则保留静音视频）
         audio_ok = False
         warning = ""
