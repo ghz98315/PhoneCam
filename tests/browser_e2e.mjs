@@ -22,6 +22,9 @@ process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = dirname(HERE);
 const PORT = 8802;
+// 服务进程解释器：默认 "python"，可用 PHONECAM_PYTHON 指定（如系统 Python 3.12，
+// 需装 pyvirtualcam，否则 vcam 相关断言会因模块缺失失败）
+const PYTHON = process.env.PHONECAM_PYTHON || "python";
 const BASE = `https://127.0.0.1:${PORT}`;
 const DATA = join(ROOT, "data", "_e2e");
 const SHOTS = join(DATA, "shots");
@@ -112,7 +115,7 @@ async function main() {
   mkdirSync(SHOTS, { recursive: true });
 
   console.log("== 启动服务（端口 %d） ==", PORT);
-  const srv = spawn("python", ["-u", "run.py", "--port", String(PORT), "--data-dir", DATA, "--no-browser"], {
+  const srv = spawn(PYTHON, ["-u", "run.py", "--port", String(PORT), "--data-dir", DATA, "--no-browser"], {
     cwd: ROOT, env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" }, stdio: ["ignore", "pipe", "pipe"],
   });
   srv.stdout.on("data", (d) => { for (const l of String(d).split(/\r?\n/)) if (l.trim()) console.log("    [srv] " + l.trim()); });

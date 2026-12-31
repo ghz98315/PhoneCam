@@ -633,6 +633,7 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
 
     /* 手机信息 */
     var dl = $("phoneInfo");
+    var second = st.second_phone;
     if (!phone){
       dl.innerHTML = "<dt>状态</dt><dd class=\"empty-dim\">未连接</dd>";
     } else {
@@ -647,6 +648,23 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
         ["已接收帧数", String(phone.frames || 0)]
       ];
       dl.innerHTML = rows.map(function(r){ return "<dt>" + r[0] + "</dt><dd title=\"" + String(r[1]).replace(/"/g,"&quot;") + "\">" + r[1] + "</dd>"; }).join("");
+      if (second){
+        var btn = document.createElement("button");
+        btn.className = "btn";
+        btn.textContent = "切换主画面";
+        btn.style.marginTop = "8px";
+        btn.onclick = function(){ api("/api/control", {action:"switch_phone", name: second.name}).then(function(r){
+          if (r && r.ok) toast("主画面已切换：" + r.active);
+          else toast((r && r.error) || "切换失败");
+        }); };
+        var wrap = document.createElement("div");
+        wrap.innerHTML = "<dt>副机</dt><dd>" + (second.name || "—") +
+          (second.codec ? " · " + second.codec.toUpperCase() : "") +
+          (second.phone_fps ? " · " + Number(second.phone_fps).toFixed(0) + " fps" : "") + "</dd>";
+        dl.appendChild(wrap.firstChild);
+        dl.appendChild(wrap.lastChild);
+        dl.appendChild(btn);
+      }
     }
   }
 

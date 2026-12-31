@@ -177,8 +177,9 @@ class Hub:
         # 否则 H.264 模式会把 PC 端 ffmpeg 转出的中间 JPEG 体积当成手机上传码率（虚高 4 倍）
         self._wire_log = deque(maxlen=2400)
 
-        # 手机与订阅者
+        # 手机与订阅者（主/副机：phone = 当前主会话，画面/音频/录制均取主；最多 1 台副机待切换）
         self.phone = None
+        self._others = []          # 副机会话列表（最长 1 个）
         self._mjpeg_subs = set()
         self.last_snapshot = None
 
@@ -312,18 +313,43 @@ class Hub:
         return snap
 
     # ---------------------------------------------------------------- 手机会话
+    MAX_PHONES = 2
+
     def serve_phone(self, ws, name="手机"):
-        """在独立线程中服务一条手机 WebSocket 连接，阻塞直到断开。"""
+        """在独立线程中服务一条手机 WebSocket 连接，阻塞直到断开。
+
+        主/副机策略：空闲直接成为主会话；已有会话时新连接成为主会话、旧主降为副机；
+        已满 2 台且无同名 → 替换最旧的副机（发 replaced）；同名重连原位替换。
+        帧与音频只接受主会话；主会话断开时副机自动升为主。
+        """
         sess = PhoneSession(ws, name)
+        victims = []
         with self.cond:
-            old = self.phone
-            self.phone = sess
+            existing = ([self.phone] if self.phone is not None else []) + self._others
+            dup = next((s for s in existing if s is not sess and s.name == name), None)
+            if dup is not None:
+                # 同名重连：原位替换（主还主、副还副）
+                if self.phone is dup:
+                    self.phone = sess
+                else:
+                    self._others[self._others.index(dup)] = sess
+                victims.append(dup)
+            elif self.phone is None:
+                self.phone = sess
+            else:
+                # 新连接优先展示：旧主降为副机；副机满员时替换最旧的副机
+                if len(self._others) >= max(0, self.MAX_PHONES - 1):
+                    victims.append(self._others.pop(0))
+                self._others.append(self.phone)
+                self.phone = sess
             settings = self._settings_snapshot()
-        if old is not None:
-            old.closed = True
-            old.push_json({"type": "replaced"})
+        for v in victims:
+            if v is None:
+                continue
+            v.closed = True
+            v.push_json({"type": "replaced"})
             try:
-                old.ws.close(4000, "replaced")
+                v.ws.close(4000, "replaced")
             except Exception:
                 pass
         log("手机已连接：%s" % name)
@@ -342,12 +368,17 @@ class Hub:
                     op, payload = msg
                     sess.last_seen = now
                     if op == 0x2:  # 二进制：音频分片（PCA1）/ H.264 硬编分片（PCV1）/ 一帧 JPEG
-                        if payload[:4] == AUDIO_MAGIC:
-                            self.recorder.feed_audio(payload)
-                        elif payload[:4] == h264in.H264_MAGIC:
-                            self.feed_h264(payload, sess)
+                        if sess is self.phone:
+                            if payload[:4] == AUDIO_MAGIC:
+                                self.recorder.feed_audio(payload)
+                            elif payload[:4] == h264in.H264_MAGIC:
+                                self.feed_h264(payload, sess)
+                            else:
+                                self.publish(payload, sess)
                         else:
-                            self.publish(payload, sess)
+                            # 副机：只累计统计（用于状态展示），画面/音频不进管线
+                            if payload[:4] != AUDIO_MAGIC and payload[:4] != h264in.H264_MAGIC:
+                                sess.frames += 1
                     else:
                         self._handle_phone_text(sess, payload)
                 sess.drain_outbox()
@@ -362,12 +393,38 @@ class Hub:
             self._close_h264(sess)
             with self.cond:
                 if self.phone is sess:
-                    self.phone = None
+                    # 主会话断开：副机自动升为主
+                    self.phone = self._others.pop(0) if self._others else None
+                elif sess in self._others:
+                    self._others.remove(sess)
             try:
                 ws.close()
             except Exception:
                 pass
             log("手机已断开：%s（共 %d 帧）" % (sess.name, sess.frames))
+
+    def switch_phone(self, name: str = "", index: int = -1):
+        """把一台副机切换为主画面会话（原主降为副机）。按 name 或 index（others 下标）定位。
+
+        录制中不允许切换：H.264 直存流不能混入另一台手机的码流（JPEG 转码也会串源）。
+        """
+        if self.recorder.active:
+            return {"ok": False, "error": "录制中不允许切换主画面，请先停止录制"}
+        with self.cond:
+            target = None
+            if name:
+                target = next((s for s in self._others if s.name == name), None)
+            elif 0 <= index < len(self._others):
+                target = self._others[index]
+            if target is None:
+                return {"ok": False, "error": "没有匹配的副机（当前 %d 台副机）" % len(self._others)}
+            old = self.phone
+            self.phone = target
+            self._others[self._others.index(target)] = old
+        # H.264 解码管线绑定旧主会话，直接关闭；新主的分片到达时按其会话重建
+        self._close_h264()
+        log("主画面已切换：%s" % target.name)
+        return {"ok": True, "active": target.name}
 
     # ---------------------------------------------------------------- H.264 硬编接入
     def _close_h264(self, sess=None):
@@ -494,6 +551,21 @@ class Hub:
                 "frames": sess.frames,
                 "streaming": (now - sess.last_seen) < 1.6 and (now - jpeg_ts) < 2.0,
             }
+        with self.cond:
+            others = list(self._others)
+        second = None
+        for o in others:
+            if o.closed:
+                continue
+            second = {
+                "name": o.name,
+                "device": o.device,
+                "codec": o.codec,
+                "frames": o.frames,
+                "phone_fps": o.phone_fps,
+                "last_seen_age_ms": int((now - o.last_seen) * 1000),
+            }
+            break
 
         return {
             "ok": True,
@@ -501,6 +573,7 @@ class Hub:
             "version": __version__,
             "now": now,
             "phone": phone,
+            "second_phone": second,
             "phone_urls": list(self.phone_urls),
             "stream": {
                 "fps": fps,
@@ -542,6 +615,9 @@ class Hub:
             return r
         if action == "snapshot":
             return self.snapshot()
+        if action == "switch_phone":
+            return self.switch_phone(name=str(payload.get("name") or ""),
+                                     index=int(payload.get("index", -1)))
         if action == "settings":
             return self.update_settings(payload)
         if action == "kick":

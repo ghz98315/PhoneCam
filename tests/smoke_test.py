@@ -509,20 +509,26 @@ def main():
             ok = wait_for(lambda: status()["vcam"]["active"] and status()["vcam"]["active_size"] == [1280, 720], timeout=12)
             check("切回横屏 1280×720 成功", r.get("ok") and ok, str(status()["vcam"].get("active_size")))
 
-        # ---------------------------------------------------------- 8. 第二部手机替换
-        print("== 8. 多手机连接替换与断开 ==", flush=True)
+        # ---------------------------------------------------------- 8. 双手机（主/副机切换）
+        print("== 8. 多手机主/副机与切换 ==", flush=True)
         phone2 = FakePhone(url=WSS, fps=20, width=960, height=540, name="FakePhone-B")
         phone2.start()
         ok = wait_for(lambda: phone2.connected.is_set() and (status()["phone"] or {}).get("name") == "FakePhone-B", timeout=8)
         check("第二部手机接入后成为当前活动手机", ok and phone2.connected.is_set(), str((status()["phone"] or {}).get("name")))
-        check("旧手机收到 replaced 并被断开", wait_for(lambda: phone._replaced or not phone.is_alive(), timeout=4),
-              "replaced=%s alive=%s" % (phone._replaced, phone.is_alive()))
+        check("旧手机不被替换、降为副机（仍在线）", wait_for(lambda: (status().get("second_phone") or {}).get("name") == phone.phone_name and phone.is_alive(), timeout=4),
+              "second=%s alive=%s" % ((status().get("second_phone") or {}).get("name"), phone.is_alive()))
+        r = control({"action": "switch_phone", "name": phone.phone_name})
+        ok = wait_for(lambda: (status()["phone"] or {}).get("name") == phone.phone_name, timeout=5)
+        check("switch_phone 切回旧手机为主画面", r.get("ok") and ok, str(r))
+        r = control({"action": "switch_phone", "name": "FakePhone-B"})
+        ok = wait_for(lambda: (status()["phone"] or {}).get("name") == "FakePhone-B", timeout=5)
+        check("switch_phone 切换副机为主画面", r.get("ok") and ok, str(r))
         ok = wait_for(lambda: status()["stream"]["width"] == 960, timeout=5)
-        check("新手机画面（960x540）接管推流", ok, "%sx%s" % (status()["stream"]["width"], status()["stream"]["height"]))
+        check("切换后新手机画面（960x540）接管推流", ok, "%sx%s" % (status()["stream"]["width"], status()["stream"]["height"]))
         phone2.stop_event.set()
         phone2.join(timeout=2)
-        ok = wait_for(lambda: status()["phone"] is None, timeout=6)
-        check("手机关闭后服务端会话清理", ok)
+        ok = wait_for(lambda: (status()["phone"] or {}).get("name") == phone.phone_name and status().get("second_phone") is None, timeout=6)
+        check("主会话断开后副机自动升为主、副机位清理", ok)
 
         # ---------------------------------------------------------- 8.5 H.264 硬编推流（PCV1 → ffmpeg 解码）
         print("== 8.5 H.264 硬编推流接入 ==", flush=True)
