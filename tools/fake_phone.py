@@ -14,6 +14,7 @@ import base64
 import io
 import json
 import os
+import select
 import socket
 import ssl
 import struct
@@ -45,21 +46,32 @@ class _ClientWS:
         self.buf = bytearray(initial)
         self.lock = threading.Lock()
         self.closed = False
-        # 读线程 recv() 会把 socket 超时设成毫秒级（轮询用），若不与 sendall 互斥，
-        # 发送大 JPEG / 音频分片时会随机撞上 1ms 超时抛 socket.timeout 把手机线程打死。
-        self._io_lock = threading.RLock()
+        # 发送用互斥（send_json 可能和 send_binary 同时调用）；读路径不抢这把锁：
+        # 之前「读线程持锁 + settimeout 轮询」会让发送线程每帧等到轮询超时，测试帧率被压到 14-16 fps。
+        # 现在读用 select 等可读（不持锁、不改 socket 超时），recv 在可读后立即返回。
+        self._io_lock = threading.Lock()
+
+    def _readable(self, wait: float) -> bool:
+        """select 等可读；TLS 层可能已有解出的缓冲数据（pending），需单独判断。"""
+        try:
+            if isinstance(self.sock, ssl.SSLSocket) and self.sock.pending() > 0:
+                return True
+            r, _, _ = select.select([self.sock], [], [], max(0.0, wait))
+            return bool(r)
+        except (OSError, ValueError):
+            return False
 
     def _read(self, n: int, deadline: float):
         while len(self.buf) < n:
             remain = deadline - time.time()
             if remain <= 0:
                 return None
-            try:
-                with self._io_lock:
-                    self.sock.settimeout(max(0.001, remain))
-                    chunk = self.sock.recv(262144)
-            except (socket.timeout, ssl.SSLWantReadError):
+            if not self._readable(remain):
                 return None
+            try:
+                chunk = self.sock.recv(262144)
+            except (socket.timeout, ssl.SSLWantReadError):
+                continue
             except OSError:
                 self.closed = True
                 return None
