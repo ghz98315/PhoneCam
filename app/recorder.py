@@ -111,7 +111,10 @@ class Recorder:
                 except Exception:
                     pass
         ff = self._ffmpeg()
-        fps = max(5, min(60, int(round(self.hub.measured_fps() or self.hub.settings.get("fps", 30)))))
+        # 优先用手机上报帧率；此时 measured_fps() 常因编码器刚停摆偏低，会把成片时长带短
+        sess = getattr(self.hub, "phone", None)
+        pf = float(getattr(sess, "phone_fps", 0) or 0)
+        fps = max(5, min(60, int(round(pf if 5 <= pf <= 60 else self.hub.settings.get("fps", 30)))))
         try:
             self._proc = self._spawn(ff, fps, False, self.path)
         except Exception as e:
@@ -336,10 +339,10 @@ class Recorder:
             with self._lock:
                 if self.mode == "h264":
                     # H.264 直存由 feed_h264() 直接写管道；本线程借 JPEG 帧到达做兜底巡检：
-                    # 若 1.5s 内一个分片都没写入而 JPEG 持续在来，说明手机已退回 JPEG 或编码器停摆，
+                    # 若 2s 内一个分片都没写入而 JPEG 持续在来，说明手机已退回 JPEG 或编码器停摆，
                     # 自动切 JPEG 转码，避免 0 字节空文件。
                     if (self._writing and self._h264_chunks == 0 and self.started_at
-                            and (time.time() - self.started_at) > 1.5):
+                            and (time.time() - self.started_at) > 2.0):
                         self._switch_to_mjpeg()
                     continue
                 proc = self._proc
