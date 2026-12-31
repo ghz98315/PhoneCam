@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 运行时数据（自签证书私钥、个人设置、快照、录制、桌面窗口浏览器缓存）
+/data/
+/data/_*/
+
+# 构建产物（用 tools/build_exe.py、tools/build_setup.py 重新生成；发布包放 GitHub Releases）
+/dist/
+/build/
+*.spec
+
+# 测试与日志临时产物
+*.log
+/node_modules/
+
+# 编辑器 / 系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,18 @@
+{
+  "name": "PhoneCam 手机摄像头",
+  "short_name": "PhoneCam",
+  "description": "把手机变成电脑摄像头：手机浏览器实时采集美颜推流，电脑端输出虚拟摄像头/录制/拍照",
+  "lang": "zh-CN",
+  "id": "/phone",
+  "start_url": "/phone",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#05090e",
+  "theme_color": "#05090e",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

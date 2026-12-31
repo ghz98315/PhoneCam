@@ -1,0 +1,799 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhoneCam Studio · 控制台</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<style>
+:root{
+  --bg:#0a1017; --bg2:#0e1620; --panel:#111b26; --panel2:#16222f;
+  --line:rgba(255,255,255,.075); --line2:rgba(255,255,255,.13);
+  --text:#e7eef6; --muted:#8698ad; --dim:#5d6f84;
+  --acc:#2dd4a7; --acc2:#38bdf8; --danger:#f87171; --warn:#fbbf24;
+  --radius:16px;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:radial-gradient(1200px 600px at 15% -10%, #122334 0%, transparent 55%),
+              radial-gradient(900px 500px at 110% 0%, #0f2a2a 0%, transparent 50%), var(--bg);
+  color:var(--text); font:14px/1.5 "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+button{font:inherit;color:inherit;cursor:pointer}
+code{font-family:"Cascadia Code",Consolas,ui-monospace,monospace}
+
+/* ---------- 顶栏 ---------- */
+header{
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:16px 24px 14px;border-bottom:1px solid var(--line);
+  background:rgba(10,16,23,.55);backdrop-filter:blur(10px);position:sticky;top:0;z-index:10;
+}
+.brand{display:flex;align-items:center;gap:12px}
+.logo{
+  width:40px;height:40px;border-radius:12px;display:grid;place-items:center;
+  background:linear-gradient(135deg,#2dd4a7,#0ea5e9);color:#052a22;
+  box-shadow:0 6px 18px rgba(45,212,167,.28);
+}
+.brand b{font-size:17px;letter-spacing:.3px}
+.brand small{display:block;font-size:12px;color:var(--muted);margin-top:-2px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.chip{
+  display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;
+  background:var(--panel);border:1px solid var(--line);font-size:12.5px;color:var(--muted);
+  white-space:nowrap;transition:border-color .2s,color .2s;
+}
+.chip i{width:7px;height:7px;border-radius:50%;background:var(--dim);display:inline-block;flex:none}
+.chip.ok{color:#b9f3e0;border-color:rgba(45,212,167,.35)}
+.chip.ok i{background:var(--acc);box-shadow:0 0 8px var(--acc)}
+.chip.warn{color:#fde8b0;border-color:rgba(251,191,36,.35)}
+.chip.warn i{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+.chip.bad{color:#fecaca;border-color:rgba(248,113,113,.4)}
+.chip.bad i{background:var(--danger);box-shadow:0 0 8px var(--danger)}
+
+/* ---------- 主体 ---------- */
+main{display:grid;grid-template-columns:minmax(0,1fr) 392px;gap:18px;padding:18px 24px 26px;align-items:start}
+.stage{position:sticky;top:86px}
+.screen{
+  position:relative;aspect-ratio:16/9;background:#03070c;border-radius:var(--radius);
+  border:1px solid var(--line);overflow:hidden;
+  box-shadow:0 20px 60px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.02);
+}
+#preview{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none;background:#000;
+  transition:transform .25s ease;
+}
+#preview.show{display:block}
+#preview.mirrored{transform:scaleX(-1)}
+.screen::after{ /* 柔和暗角 */
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(120% 90% at 50% 45%, transparent 60%, rgba(0,0,0,.35) 100%);
+}
+.placeholder{
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:10px;text-align:center;padding:24px;
+}
+.placeholder.hide{display:none}
+.placeholder .ico{
+  width:64px;height:64px;border-radius:20px;display:grid;place-items:center;
+  background:rgba(45,212,167,.08);border:1px dashed rgba(45,212,167,.4);color:var(--acc);
+  margin-bottom:4px;
+}
+.placeholder h2{margin:0;font-size:19px;font-weight:600}
+.placeholder p{margin:0;color:var(--muted);font-size:13.5px;max-width:440px}
+.placeholder .kbd{
+  display:inline-block;padding:1px 7px;border-radius:6px;background:var(--panel2);
+  border:1px solid var(--line2);font-size:12px;color:#c7d5e5;
+}
+.pulse{animation:pulse 1.8s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:.55}50%{opacity:1}}
+
+.overlay-top{
+  position:absolute;left:14px;top:14px;display:flex;gap:8px;z-index:2;flex-wrap:wrap;
+}
+.omet{
+  padding:4px 10px;border-radius:8px;background:rgba(5,10,16,.62);backdrop-filter:blur(6px);
+  border:1px solid rgba(255,255,255,.09);font-size:12px;color:#d5e2f0;font-variant-numeric:tabular-nums;
+  display:inline-flex;align-items:center;gap:6px;
+}
+.omet.hide{display:none}
+.live-dot{width:7px;height:7px;border-radius:50%;background:var(--acc);box-shadow:0 0 8px var(--acc);animation:pulse 1.6s infinite}
+.overlay-bottom{
+  position:absolute;left:14px;right:14px;bottom:12px;display:flex;justify-content:space-between;
+  align-items:center;z-index:2;font-size:12.5px;color:#c9d7e6;pointer-events:none;
+}
+.overlay-bottom .dev{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:8px;background:rgba(5,10,16,.55);backdrop-filter:blur(6px)}
+.overlay-bottom .state{color:var(--muted)}
+
+/* ---------- 右侧面板 ---------- */
+.panel{display:flex;flex-direction:column;gap:12px}
+.card{
+  background:linear-gradient(180deg,var(--panel),var(--bg2));border:1px solid var(--line);
+  border-radius:14px;padding:14px 16px;
+}
+.card h3{margin:0;font-size:13px;font-weight:600;letter-spacing:.4px;color:#c4d3e3}
+.card-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.card h3 .sub{color:var(--dim);font-weight:400;margin-left:6px;font-size:12px}
+.meta{margin:6px 0 0;font-size:12.5px;color:var(--muted);line-height:1.55;word-break:break-all}
+.meta.err{color:#fca5a5}
+.meta b{color:#d7e3f0;font-weight:500}
+.mono{font-family:"Cascadia Code",Consolas,ui-monospace,monospace;font-size:12px}
+
+/* 手机接入 */
+.join{display:flex;gap:14px;align-items:center}
+.qr{
+  width:118px;height:118px;flex:none;border-radius:12px;background:#fff;padding:6px;display:grid;place-items:center;
+  box-shadow:0 4px 16px rgba(0,0,0,.35);
+}
+.qr img{width:100%;height:100%;display:block}
+.qr.hide{display:none}
+.urlbox{
+  display:flex;gap:8px;align-items:center;background:#0a121b;border:1px solid var(--line2);
+  border-radius:10px;padding:7px 8px 7px 11px;
+}
+.urlbox code{color:#9bead5;font-size:12.5px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.iconbtn{
+  flex:none;width:30px;height:30px;border-radius:8px;border:1px solid var(--line2);background:var(--panel2);
+  display:grid;place-items:center;color:#b9c8d8;transition:.15s;
+}
+.iconbtn:hover{background:#1d2d3e;color:#fff}
+.steps{margin:10px 0 0;padding:0;list-style:none;font-size:12px;color:var(--muted);display:grid;gap:3px}
+.steps li{display:flex;gap:7px}
+.steps li span.n{
+  flex:none;width:16px;height:16px;border-radius:50%;background:rgba(45,212,167,.14);color:var(--acc);
+  font-size:10.5px;display:grid;place-items:center;margin-top:2px;
+}
+
+/* 开关 */
+.switch{position:relative;display:inline-block;width:42px;height:24px;flex:none}
+.switch input{opacity:0;width:0;height:0}
+.switch .sl{
+  position:absolute;inset:0;border-radius:999px;background:#25323f;border:1px solid var(--line2);
+  transition:.2s;cursor:pointer;
+}
+.switch .sl::before{
+  content:"";position:absolute;width:18px;height:18px;left:2px;top:2px;border-radius:50%;
+  background:#8ea3b8;transition:.2s;
+}
+.switch input:checked + .sl{background:rgba(45,212,167,.35);border-color:rgba(45,212,167,.6)}
+.switch input:checked + .sl::before{transform:translateX(18px);background:var(--acc);box-shadow:0 0 10px rgba(45,212,167,.6)}
+.switch input:disabled + .sl{opacity:.4;cursor:not-allowed}
+
+/* 按钮 */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;height:34px;padding:0 14px;
+  border-radius:9px;border:1px solid var(--line2);background:var(--panel2);color:#dbe7f3;font-size:13px;
+  transition:.15s;white-space:nowrap;
+}
+.btn:hover{background:#1e2f41;border-color:rgba(255,255,255,.2)}
+.btn:active{transform:translateY(1px)}
+.btn.acc{background:linear-gradient(180deg,#2dd4a7,#18b48c);border-color:transparent;color:#04251d;font-weight:600}
+.btn.acc:hover{filter:brightness(1.06)}
+.btn.rec{background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.45);color:#fecaca}
+.btn.rec:hover{background:rgba(248,113,113,.2)}
+.btn.rec.on{background:linear-gradient(180deg,#f87171,#dc4c4c);border-color:transparent;color:#2b0707;font-weight:600}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.rec-dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+.btn.rec.on .rec-dot{border-radius:2px;animation:pulse 1.1s infinite}
+
+/* 分段选择 */
+.seg{display:flex;background:#0a121b;border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px;margin-top:6px}
+.seg button{
+  flex:1;height:28px;border:0;background:transparent;border-radius:7px;color:var(--muted);font-size:12.5px;
+  transition:.15s;
+}
+.seg button:hover{color:#dbe7f3}
+.seg button.on{background:var(--panel2);color:#9bead5;box-shadow:inset 0 0 0 1px rgba(45,212,167,.4)}
+.setrow{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px}
+.setrow:first-of-type{margin-top:2px}
+.setrow label{color:var(--muted);font-size:12.5px}
+.setrow .val{color:#cfe0ef;font-size:12.5px;font-variant-numeric:tabular-nums;min-width:34px;text-align:right}
+.setcol{margin-top:10px}
+.setcol .head{display:flex;justify-content:space-between;align-items:center}
+.setcol .head label{color:var(--muted);font-size:12.5px}
+input[type=range]{
+  -webkit-appearance:none;width:100%;height:4px;border-radius:4px;background:#223142;outline:none;margin:10px 0 2px;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:var(--acc);cursor:pointer;
+  border:2px solid #0a121b;box-shadow:0 0 0 3px rgba(45,212,167,.25);
+}
+
+/* 人像美颜 */
+.chips2{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 6px}
+.chips2 button{height:28px;padding:0 11px;border-radius:999px;border:1px solid var(--line2);background:#0a121b;color:var(--muted);font-size:12px;transition:.15s}
+.chips2 button:hover{color:#dbe7f3}
+.chips2 button.on{background:rgba(45,212,167,.16);color:#9bead5;border-color:rgba(45,212,167,.5)}
+.subhead{color:var(--dim);font-size:11.5px;letter-spacing:.6px;margin:12px 0 2px}
+.brow2{display:flex;align-items:center;gap:10px;margin-top:7px}
+.brow2 label{width:44px;flex:none;color:var(--muted);font-size:12.5px}
+.brow2 input[type=range]{flex:1;min-width:0;margin:0}
+.brow2 .val{width:30px;flex:none;text-align:right;color:#cfe0ef;font-size:12.5px;font-variant-numeric:tabular-nums}
+#beautyBody{transition:opacity .15s}
+#beautyBody.disabled{opacity:.4;pointer-events:none}
+.vhint{margin:8px 0 0;font-size:11.5px;color:var(--dim);line-height:1.5}
+.dirrow{display:flex;gap:8px;align-items:center;margin-top:6px}
+.dirrow input[type=text]{flex:1;min-width:0;height:36px;padding:0 10px;border-radius:9px;border:1px solid var(--line2);
+  background:#0a121b;color:var(--text);font:12.5px/1 "Segoe UI","Microsoft YaHei",sans-serif}
+.dirrow .btn{flex:none;height:36px}
+
+/* 手机信息 */
+.kv{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin-top:4px;font-size:12.5px}.kv dt{color:var(--dim)}
+.kv dd{margin:0;color:#d3e0ee;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.empty-dim{color:var(--dim) !important}
+
+footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
+
+/* Toast */
+#toast{
+  position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);opacity:0;pointer-events:none;
+  background:#182532;border:1px solid var(--line2);color:#e7eef6;padding:9px 16px;border-radius:10px;
+  font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.5);transition:.22s;z-index:50;max-width:80vw;
+}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+
+@media (max-width:1080px){
+  main{grid-template-columns:1fr}
+  .stage{position:static}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+    </div>
+    <div><b>PhoneCam</b><small>Studio 控制台 · 手机变电脑摄像头</small></div>
+  </div>
+  <div class="chips">
+    <span class="chip" id="chipPhone"><i></i><span>手机未连接</span></span>
+    <span class="chip" id="chipVcam"><i></i><span>虚拟摄像头</span></span>
+    <span class="chip" id="chipRec"><i></i><span>未录制</span></span>
+  </div>
+</header>
+
+<main>
+  <!-- 预览舞台 -->
+  <section class="stage">
+    <div class="screen">
+      <img id="preview" alt="手机画面预览">
+      <div class="overlay-top">
+        <span class="omet hide" id="omRes"></span>
+        <span class="omet hide" id="omFps"></span>
+        <span class="omet hide" id="omKbps"></span>
+        <span class="omet hide" id="omRtt"></span>
+      </div>
+      <div class="overlay-bottom">
+        <span class="dev hide" id="omDev"><span class="live-dot"></span><span id="omDevText"></span></span>
+        <span class="state" id="omState"></span>
+      </div>
+      <div class="placeholder" id="placeholder">
+        <div class="ico" id="phIcon">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+        </div>
+        <h2 id="phTitle">等待手机接入</h2>
+        <p id="phDesc">用手机扫描右侧二维码，或手动打开右侧地址；手机与电脑需连接同一 Wi-Fi。连接后在手机上点击「开始推流」，画面会实时出现在这里。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 控制面板 -->
+  <aside class="panel">
+    <div class="card">
+      <div class="card-h"><h3>手机接入</h3><span class="meta" style="margin:0" id="joinState"></span></div>
+      <div class="join">
+        <div class="qr" id="qrBox"><img id="qrImg" alt="扫码接入二维码"></div>
+        <div style="flex:1;min-width:0">
+          <div class="urlbox">
+            <code id="phoneUrl">正在获取地址…</code>
+            <button class="iconbtn" id="btnCopy" title="复制地址">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <ol class="steps">
+        <li><span class="n">1</span><span>手机连接与电脑相同的 Wi-Fi</span></li>
+        <li><span class="n">2</span><span>浏览器打开地址；首次提示「连接不是私密连接」→ 高级 → 继续前往</span></li>
+        <li><span class="n">3</span><span>点击「开始推流」并允许使用摄像头</span></li>
+      </ol>
+    </div>
+
+    <div class="card">
+      <div class="card-h">
+        <h3>虚拟摄像头<span class="sub" id="vcamName"></span></h3>
+        <label class="switch"><input type="checkbox" id="swVcam"><span class="sl"></span></label>
+      </div>
+      <p class="meta" id="vcamMeta">检测中…</p>
+      <div class="setcol">
+        <div class="head"><label>输出画面</label></div>
+        <div class="seg" id="segVmode">
+          <button data-v="landscape">横屏 1280×720</button>
+          <button data-v="portrait">竖屏 720×1280</button>
+          <button data-v="portrait_hd">竖屏超清 1080×1920</button>
+        </div>
+        <p class="vhint" id="vmodeHint">竖屏直播（视频号 / 抖音）选竖屏：手机画面按比例铺满，不再两侧留黑边。</p>
+      </div>
+      <div class="setcol">
+        <div class="head"><label>在 OBS 里使用</label></div>
+        <p class="vhint" id="obsHint">方式 A（推荐）：OBS → 来源 → + → <b>浏览器源</b> → 地址填 <code>http://localhost:8765/live</code>（宽高按画面设，如竖屏 1080×1920 / 横屏 1280×720；可加 <code>?mirror=1</code> 镜像、<code>?bg=green</code> 绿幕底）。此方式不占用虚拟摄像头，可与 OBS 自带「虚拟摄像机」同时使用。<br>方式 B：OBS → 来源 → + → <b>视频采集设备</b> → 设备选 <b>OBS Virtual Camera</b>。需先在 OBS 底部「控件」停止「虚拟摄像机」以释放驱动，本程序会自动接管（本卡片会显示「已输出到系统摄像头」）。</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h">
+        <h3>录制<span class="sub" id="recTime"></span></h3>
+        <button class="btn rec" id="btnRec"><span class="rec-dot"></span><span id="recLabel">开始录制</span></button>
+      </div>
+      <p class="meta" id="recMeta">未录制 · 输出 MP4（H.264 + 手机麦克风 AAC）</p>
+      <div class="setcol">
+        <div class="head"><label>保存目录</label><span class="val" id="recDirNow" style="max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right"></span></div>
+        <div class="dirrow">
+          <input type="text" id="inpRecDir" spellcheck="false" placeholder="默认：系统「下载」文件夹">
+          <button class="btn" id="btnRecDir">保存</button>
+        </div>
+        <div class="dirrow">
+          <button class="btn" id="btnRecDefault">恢复默认（下载文件夹）</button>
+        </div>
+        <p class="vhint">录制文件为 MP4，命名 <code>rec_日期_时间.mp4</code>。默认保存到系统「下载」文件夹，可改成任意可写目录（支持 <code>D://录像</code> 这类绝对路径）。</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h">
+        <h3>拍照</h3>
+        <button class="btn" id="btnSnap">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          拍一张
+        </button>
+      </div>
+      <p class="meta" id="snapMeta">—</p>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3>画面设置</h3><span class="meta" style="margin:0">实时下发到手机</span></div>
+      <div class="setrow">
+        <label>水平镜像（自拍视角）</label>
+        <label class="switch"><input type="checkbox" id="swMirror"><span class="sl"></span></label>
+      </div>
+      <div class="setcol">
+        <div class="head"><label>画面旋转（手机倒置安装时选 180°）</label></div>
+        <div class="seg" id="segRotate">
+          <button data-v="0">正常 0°</button>
+          <button data-v="180">旋转 180°</button>
+        </div>
+      </div>
+      <div class="setcol">
+        <div class="head"><label>推流分辨率</label></div>
+        <div class="seg" id="segRes">
+          <button data-v="640">流畅 640</button>
+          <button data-v="854">标清 854</button>
+          <button data-v="1280">高清 1280</button>
+          <button data-v="1920">全高清 1920</button>
+        </div>
+      </div>
+      <div class="setcol">
+        <div class="head"><label>帧率</label></div>
+        <div class="seg" id="segFps">
+          <button data-v="15">15 fps</button>
+          <button data-v="24">24 fps</button>
+          <button data-v="30">30 fps</button>
+        </div>
+      </div>
+      <div class="setcol">
+        <div class="head"><label>JPEG 画质</label><span class="val" id="qVal">0.80</span></div>
+        <input type="range" id="rngQuality" min="0.50" max="0.95" step="0.01" value="0.86">
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h">
+        <h3>人像美颜<span class="sub">手机端实时生效，可与手机面板双向同步</span></h3>
+        <label class="switch"><input type="checkbox" id="swBeauty"><span class="sl"></span></label>
+      </div>
+      <div class="chips2" id="presetChips">
+        <button data-preset="natural">自然</button>
+        <button data-preset="fair">白皙</button>
+        <button data-preset="rosy">好气色</button>
+        <button data-preset="creamy">奶油肌</button>
+        <button data-preset="clear">通透</button>
+      </div>
+      <div id="beautyBody">
+        <div class="subhead">美肤</div>
+        <div class="brow2"><label>磨皮</label><input type="range" data-k="smooth" min="0" max="100" step="1"><span class="val" data-out="smooth">30</span></div>
+        <div class="brow2"><label>匀肤</label><input type="range" data-k="even" min="0" max="100" step="1"><span class="val" data-out="even">30</span></div>
+        <div class="brow2"><label>柔光</label><input type="range" data-k="glow" min="0" max="100" step="1"><span class="val" data-out="glow">24</span></div>
+        <div class="brow2"><label>美白</label><input type="range" data-k="whiten" min="0" max="100" step="1"><span class="val" data-out="whiten">16</span></div>
+        <div class="brow2"><label>红润</label><input type="range" data-k="rosy" min="0" max="100" step="1"><span class="val" data-out="rosy">12</span></div>
+        <div class="brow2"><label>降噪</label><input type="range" data-k="denoise" min="0" max="100" step="1"><span class="val" data-out="denoise">45</span></div>
+        <div class="brow2"><label>清晰</label><input type="range" data-k="clarity" min="0" max="100" step="1"><span class="val" data-out="clarity">0</span></div>
+        <div class="brow2"><label>锐化</label><input type="range" data-k="sharpen" min="0" max="100" step="1"><span class="val" data-out="sharpen">0</span></div>
+        <div class="subhead">调色</div>
+        <div class="brow2"><label>亮度</label><input type="range" data-k="brightness" min="-50" max="50" step="1"><span class="val" data-out="brightness">0</span></div>
+        <div class="brow2"><label>对比度</label><input type="range" data-k="contrast" min="-50" max="50" step="1"><span class="val" data-out="contrast">0</span></div>
+        <div class="brow2"><label>饱和度</label><input type="range" data-k="saturation" min="-50" max="50" step="1"><span class="val" data-out="saturation">0</span></div>
+        <div class="brow2"><label>色温</label><input type="range" data-k="temp" min="-50" max="50" step="1"><span class="val" data-out="temp">0</span></div>
+        <div class="subhead">滤镜</div>
+        <div class="chips2" id="filterChips">
+          <button data-filter="none">原生</button>
+          <button data-filter="cold">冷白皮</button>
+          <button data-filter="pink">粉瓷</button>
+          <button data-filter="soft">柔和</button>
+          <button data-filter="warm">暖阳</button>
+          <button data-filter="cream">奶油</button>
+          <button data-filter="film">胶片</button>
+          <button data-filter="fresh">清透</button>
+        </div>
+        <div class="brow2"><label>强度</label><input type="range" data-k="filter_strength" min="0" max="100" step="1"><span class="val" data-out="filter_strength">0</span></div>
+      </div>
+      <p class="vhint">柔和均匀的常用档位：匀肤 25–40、柔光 20–35、降噪 40–60、磨皮 25–45、美白 ≤45，清晰/锐化保持 0（加大会放大噪点、画面发硬）。预设「自然」即按此调校。瘦脸/大眼等需人脸关键点，本版未包含。</p>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3>手机信息</h3></div>
+      <dl class="kv" id="phoneInfo">
+        <dt>状态</dt><dd class="empty-dim">未连接</dd>
+      </dl>
+    </div>
+  </aside>
+</main>
+<footer>PhoneCam · 局域网直连，画面不经过任何云端服务器 · 本地数据目录：recordings / captures</footer>
+<div id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+  var $ = function(id){ return document.getElementById(id); };
+  var S = { status:null, phoneUrl:"", qrTried:false, recBase:0, recBaseAt:0, offline:false, epoch:0, pending:0 };
+
+  function toast(msg){
+    var t = $("toast"); t.textContent = msg; t.classList.add("show");
+    clearTimeout(toast._t); toast._t = setTimeout(function(){ t.classList.remove("show"); }, 2400);
+  }
+  async function api(path, body){
+    var opt = { cache:"no-store" };
+    if (body !== undefined){
+      opt.method = "POST"; opt.headers = { "Content-Type":"application/json" }; opt.body = JSON.stringify(body);
+    }
+    var r = await fetch(path, opt);
+    return await r.json();
+  }
+  async function control(payload){
+    S.pending++;
+    try{
+      var r = await api("/api/control", payload);
+      if (!r.ok) toast(r.error || "操作失败");
+      return r;
+    }catch(e){ toast("请求失败：" + e.message); return { ok:false }; }
+    finally{
+      S.pending--;
+      S.epoch++;   // 使控制请求发出前开始的轮询结果失效，避免旧状态回写开关
+    }
+  }
+
+  /* ---------------- 预览流 ---------------- */
+  function attachPreview(){
+    var img = $("preview");
+    img.onerror = function(){ setTimeout(function(){ img.src = "/stream.mjpeg?t=" + Date.now(); }, 1500); };
+    img.src = "/stream.mjpeg?t=" + Date.now();
+  }
+
+  /* ---------------- 渲染 ---------------- */
+  function fmtPath(p){ if(!p) return "—"; var s = String(p).replace(/\\/g,"/"); return s.split("/").slice(-2).join("/"); }
+  function setChip(el, cls, text){ el.className = "chip " + (cls||""); el.querySelector("span").textContent = text; }
+
+  function render(st){
+    S.status = st;
+    var phone = st.phone, stream = st.stream, vcam = st.vcam, rec = st.recording, set = st.settings;
+
+    /* 顶部状态 */
+    if (!phone){
+      setChip($("chipPhone"), "", "手机未连接");
+    } else if (phone.streaming){
+      setChip($("chipPhone"), "ok", "手机推流中 · " + Math.round(stream.fps) + " fps");
+    } else {
+      setChip($("chipPhone"), "warn", "手机已连接 · 未推流");
+    }
+    if (vcam.available === false){ setChip($("chipVcam"), "bad", "虚拟摄像头不可用"); }
+    else if (vcam.active){ setChip($("chipVcam"), "ok", "虚拟摄像头 " + (vcam.device || "运行中")); }
+    else if (vcam.enabled){ setChip($("chipVcam"), "warn", "虚拟摄像头启动中…"); }
+    else { setChip($("chipVcam"), "", "虚拟摄像头已关闭"); }
+    if (rec.active){ setChip($("chipRec"), "bad", "录制中 " + fmtElapsed(st)); }
+    else { setChip($("chipRec"), "", "未录制"); }
+
+    /* 预览 / 占位 */
+    var img = $("preview"), ph = $("placeholder"), live = !!(phone && phone.streaming);
+    if (live){
+      img.classList.add("show"); ph.classList.add("hide");
+    } else {
+      img.classList.remove("show"); ph.classList.remove("hide");
+      if (phone){
+        $("phTitle").textContent = "手机已连接，等待推流";
+        $("phDesc").textContent = "请在手机上点击「开始推流」按钮；画面将在 1 秒内出现在这里。";
+        $("phIcon").classList.add("pulse");
+      } else {
+        $("phTitle").textContent = "等待手机接入";
+        $("phDesc").textContent = "用手机扫描右侧二维码，或手动打开右侧地址；手机与电脑需连接同一 Wi-Fi。连接后在手机上点击「开始推流」，画面会实时出现在这里。";
+        $("phIcon").classList.remove("pulse");
+      }
+    }
+    img.classList.toggle("mirrored", !!set.mirror);
+
+    /* 画面叠加信息 */
+    var show = function(id, on, txt){ var el = $(id); el.classList.toggle("hide", !on); if (txt !== undefined) el.textContent = txt; };
+    show("omRes", live, stream.width + " × " + stream.height);
+    show("omFps", live, stream.fps.toFixed(0) + " fps");
+    show("omKbps", live, Math.round(stream.kbps) + " kbps");
+    show("omRtt", live && phone && phone.rtt_ms != null, "延迟 " + (phone && phone.rtt_ms != null ? phone.rtt_ms.toFixed(0) + " ms" : ""));
+    var omDev = $("omDev");
+    omDev.classList.toggle("hide", !live);
+    if (live) $("omDevText").textContent = (phone.name || "手机") + (phone.device ? " · " + phone.device : "");
+    $("omState").textContent = "";
+
+    /* 手机接入卡片 */
+    if (!$("phoneUrl").dataset.set){
+      /* 手机接入地址不能用 location.origin：在电脑上用 localhost 打开控制台时，
+         那会生成 http://localhost:8765/phone —— 手机上的 localhost 指向手机自己，永远连不上。
+         优先使用服务端下发的局域网地址（含正确协议/端口/IP）。 */
+      var host = location.hostname;
+      var isLocal = /^(localhost|127\.0\.0\.1|\[?::1\]?)$/i.test(host);
+      var isIpHost = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.indexOf(":") >= 0;
+      var url = "";
+      if (!isLocal && isIpHost) url = location.origin + "/phone";
+      if (!url && st && st.phone_urls && st.phone_urls.length) url = st.phone_urls[0];
+      if (!url) url = location.origin + "/phone";
+      $("phoneUrl").textContent = url; $("phoneUrl").dataset.set = "1"; S.phoneUrl = url;
+      $("phoneUrl").title = url;
+      var q = $("qrImg");
+      q.onerror = function(){ $("qrBox").classList.add("hide"); };
+      q.src = "/api/qr.svg?data=" + encodeURIComponent(url);
+    }
+    $("joinState").textContent = phone ? ("已连接：" + (phone.name || "手机")) : "等待扫码";
+
+    /* 虚拟摄像头卡片 */
+    var sw = $("swVcam");
+    $("vcamName").textContent = vcam.device ? "· " + vcam.device : "";
+    sw.checked = !!vcam.enabled;
+    sw.disabled = vcam.available === false;
+    if (vcam.available === false){
+      $("vcamMeta").className = "meta err"; $("vcamMeta").textContent = vcam.error || "未检测到虚拟摄像头驱动";
+    } else if (vcam.available == null){
+      $("vcamMeta").className = "meta"; $("vcamMeta").textContent = "正在检测虚拟摄像头驱动…";
+    } else if (vcam.error && vcam.enabled && !vcam.active){
+      $("vcamMeta").className = "meta err"; $("vcamMeta").textContent = vcam.error;
+    } else if (vcam.active){
+      var vsz = vcam.active_size || vcam.target_size || vcam.size || [1280, 720];
+      $("vcamMeta").className = "meta";
+      $("vcamMeta").innerHTML = "已输出到系统摄像头 <b>" + vcam.device + "</b>（" + vsz[0] + "×" + vsz[1] + " @" + vcam.fps + "）· 已送帧 " + vcam.frames_sent + " · 在会议软件里选择该设备即可。";
+    } else if (vcam.enabled){
+      $("vcamMeta").className = "meta"; $("vcamMeta").textContent = "已开启，正在等待手机画面…";
+    } else {
+      $("vcamMeta").className = "meta"; $("vcamMeta").textContent = "已关闭。开启后，会议/直播软件里选择 " + (vcam.device || "虚拟摄像头") + " 即可看到手机画面。";
+    }
+
+    /* 录制卡片 */
+    var btn = $("btnRec");
+    btn.classList.toggle("on", !!rec.active);
+    $("recLabel").textContent = rec.active ? "停止录制" : "开始录制";
+    if (rec.active){
+      S.recBase = rec.elapsed_s; S.recBaseAt = Date.now();
+      $("recMeta").className = "meta";
+      var ainfo = rec.audio ? " · 声音：手机麦克风已接入" : " · 声音：等待手机麦克风（需在手机端允许麦克风）";
+      $("recMeta").innerHTML = "正在录制 → <span class=\"mono\">" + fmtPath(rec.path) + "</span>" + ainfo;
+    } else {
+      S.recBase = 0; $("recTime").textContent = "";
+      if (rec.error){ $("recMeta").className = "meta err"; $("recMeta").textContent = rec.error; }
+      else if (rec.path){
+        $("recMeta").className = "meta";
+        var a2 = rec.audio === true ? "（含声音）" : (rec.audio === false ? "（无声）" : "");
+        $("recMeta").innerHTML = "上次录制" + a2 + "：<span class=\"mono\">" + fmtPath(rec.path) + "</span>";
+      }
+      else { $("recMeta").className = "meta"; $("recMeta").textContent = "未录制 · 输出 MP4（H.264 + 手机麦克风 AAC）"; }
+    }
+
+    /* 快照 */
+    if (st.last_snapshot){
+      $("snapMeta").className = "meta";
+      $("snapMeta").innerHTML = "最近保存：<span class=\"mono\">" + fmtPath(st.last_snapshot) + "</span>";
+      $("snapMeta").title = st.last_snapshot;
+    }
+
+    /* 设置控件同步（不打断正在操作/拖动的控件） */
+    var ae = document.activeElement;
+    if (ae !== $("swMirror")) $("swMirror").checked = !!set.mirror;
+    if (ae !== $("rngQuality")){ $("rngQuality").value = set.quality; $("qVal").textContent = Number(set.quality).toFixed(2); }
+    if (ae !== $("inpRecDir")) $("inpRecDir").value = set.record_dir || "";
+    $("recDirNow").textContent = set.record_dir || "";
+    document.querySelectorAll("#segRes button").forEach(function(b){ b.classList.toggle("on", Number(b.dataset.v) === Number(set.max_width)); });
+    document.querySelectorAll("#segFps button").forEach(function(b){ b.classList.toggle("on", Number(b.dataset.v) === Number(set.fps)); });
+    document.querySelectorAll("#segVmode button").forEach(function(b){ b.classList.toggle("on", b.dataset.v === (vcam.mode || "landscape")); });
+    document.querySelectorAll("#segRotate button").forEach(function(b){ b.classList.toggle("on", Number(b.dataset.v) === Number(set.rotate || 0)); });
+
+    /* 美颜控件同步（不打断正在拖动的滑块） */
+    var be = set.beauty || {};
+    if (ae !== $("swBeauty")) $("swBeauty").checked = !!be.on;
+    $("beautyBody").classList.toggle("disabled", !be.on);
+    document.querySelectorAll("#beautyBody input[type=range]").forEach(function(r){
+      var k = r.dataset.k;
+      if ((k in be) && ae !== r){
+        r.value = be[k];
+        var o = document.querySelector('#beautyBody .val[data-out="' + k + '"]');
+        if (o) o.textContent = be[k];
+      }
+    });
+    document.querySelectorAll("#presetChips button").forEach(function(b){ b.classList.toggle("on", !!be.on && be.preset === b.dataset.preset); });
+    document.querySelectorAll("#filterChips button").forEach(function(b){ b.classList.toggle("on", (be.filter || "none") === b.dataset.filter); });
+
+    /* 手机信息 */
+    var dl = $("phoneInfo");
+    if (!phone){
+      dl.innerHTML = "<dt>状态</dt><dd class=\"empty-dim\">未连接</dd>";
+    } else {
+      var rows = [
+        ["状态", phone.streaming ? "推流中" : "已连接 · 未推流"],
+        ["设备名", phone.name || "—"],
+        ["摄像头", phone.device || "—"],
+        ["发送尺寸", (phone.width || "—") + " × " + (phone.height || "—")],
+        ["手机端帧率", phone.phone_fps ? Number(phone.phone_fps).toFixed(0) + " fps" : "—"],
+        ["往返延迟", phone.rtt_ms != null ? phone.rtt_ms.toFixed(0) + " ms" : "—"],
+        ["丢帧", String(phone.drop || 0)],
+        ["已接收帧数", String(phone.frames || 0)]
+      ];
+      dl.innerHTML = rows.map(function(r){ return "<dt>" + r[0] + "</dt><dd title=\"" + String(r[1]).replace(/"/g,"&quot;") + "\">" + r[1] + "</dd>"; }).join("");
+    }
+  }
+
+  function fmtElapsed(st){
+    if (!st.recording || !st.recording.active) return "";
+    var s = Math.max(0, Math.floor(st.recording.elapsed_s));
+    var m = Math.floor(s / 60), r = s % 60;
+    return (m < 10 ? "0" : "") + m + ":" + (r < 10 ? "0" : "") + r;
+  }
+
+  /* 录制计时器：本地按秒递增 */
+  setInterval(function(){
+    var st = S.status;
+    if (st && st.recording && st.recording.active){
+      var el = S.recBase + (Date.now() - S.recBaseAt) / 1000;
+      var s = Math.max(0, Math.floor(el));
+      var m = Math.floor(s / 60), r = s % 60;
+      var txt = (m < 10 ? "0" : "") + m + ":" + (r < 10 ? "0" : "") + r;
+      $("recTime").textContent = "· " + txt;
+      setChip($("chipRec"), "bad", "录制中 " + txt);
+    }
+  }, 500);
+
+  /* ---------------- 轮询 ---------------- */
+  var polling = false;
+  async function poll(){
+    if (polling) return; polling = true;
+    var e0 = S.epoch;
+    try{
+      var st = await api("/api/status");
+      if (S.offline){ S.offline = false; }
+      if (e0 === S.epoch && !S.pending) render(st);
+    }catch(e){
+      if (!S.offline){
+        S.offline = true;
+        setChip($("chipPhone"), "bad", "服务未连接");
+        toast("与本地服务的连接已断开");
+      }
+    }finally{ polling = false; }
+  }
+  setInterval(poll, 700);
+
+  /* ---------------- 交互 ---------------- */
+  $("swVcam").addEventListener("change", async function(){
+    var on = this.checked;
+    var r = await control({ action:"vcam", on:on });
+    if (!r.ok) this.checked = !on;
+    poll();
+  });
+  $("btnRec").addEventListener("click", async function(){
+    var active = S.status && S.status.recording && S.status.recording.active;
+    this.disabled = true;
+    var r = await control({ action:"record", on: !active });
+    this.disabled = false;
+    if (r.ok) toast(active ? ("录制已保存" + (r.audio ? "（含声音）" : (r.warning ? "：" + r.warning : "（无声）"))) : "开始录制");
+    poll();
+  });
+  $("btnSnap").addEventListener("click", async function(){
+    var r = await control({ action:"snapshot" });
+    if (r.ok) toast("已保存快照：" + fmtPath(r.path));
+    poll();
+  });
+  $("swMirror").addEventListener("change", async function(){
+    var on = this.checked;
+    var r = await control({ action:"settings", mirror:on });
+    if (!r.ok) this.checked = !on;
+    poll();
+  });
+  $("segRotate").addEventListener("click", async function(e){
+    var b = e.target.closest("button"); if (!b) return;
+    await control({ action:"settings", rotate:Number(b.dataset.v) });
+    poll();
+  });
+  $("segRes").addEventListener("click", async function(e){
+    var b = e.target.closest("button"); if (!b) return;
+    await control({ action:"settings", max_width:Number(b.dataset.v) });
+    poll();
+  });
+  $("segFps").addEventListener("click", async function(e){
+    var b = e.target.closest("button"); if (!b) return;
+    await control({ action:"settings", fps:Number(b.dataset.v) });
+    poll();
+  });
+  async function saveRecDir(){
+    var v = $("inpRecDir").value.trim();
+    var r = await control({ action:"settings", record_dir:v });
+    if (r.ok && r.settings){ toast("录制保存目录：" + fmtPath(r.settings.record_dir)); $("inpRecDir").value = r.settings.record_dir; }
+    poll();
+  }
+  $("btnRecDir").addEventListener("click", saveRecDir);
+  $("inpRecDir").addEventListener("keydown", function(e){ if (e.key === "Enter"){ e.preventDefault(); saveRecDir(); } });
+  $("btnRecDefault").addEventListener("click", async function(){
+    var r = await control({ action:"settings", record_dir:"" });
+    if (r.ok && r.settings){ toast("已恢复默认保存目录：" + fmtPath(r.settings.record_dir)); $("inpRecDir").value = r.settings.record_dir; }
+    poll();
+  });
+  $("rngQuality").addEventListener("input", function(){ $("qVal").textContent = Number(this.value).toFixed(2); });
+  $("rngQuality").addEventListener("change", async function(){
+    await control({ action:"settings", quality:Number(this.value) });
+    poll();
+  });
+  $("segVmode").addEventListener("click", async function(e){
+    var b = e.target.closest("button"); if (!b) return;
+    await control({ action:"settings", vcam_mode:b.dataset.v });
+    poll();
+  });
+  $("swBeauty").addEventListener("change", async function(){
+    var on = this.checked;
+    var r = await control({ action:"settings", beauty_on:on });
+    if (!r.ok) this.checked = !on;
+    poll();
+  });
+  $("presetChips").addEventListener("click", async function(e){
+    var b = e.target.closest("button"); if (!b) return;
+    await control({ action:"settings", beauty_preset:b.dataset.preset });
+    poll();
+  });
+  $("filterChips").addEventListener("click", async function(e){
+    var b = e.target.closest("button"); if (!b) return;
+    var f = b.dataset.filter;
+    var be = (S.status && S.status.settings && S.status.settings.beauty) || {};
+    var payload = { action:"settings", beauty:{ filter:f } };
+    if (f !== "none" && Number(be.filter_strength) === 0) payload.beauty.filter_strength = 45;
+    await control(payload);
+    poll();
+  });
+  $("beautyBody").addEventListener("input", function(e){
+    var r = e.target; if (!r || r.type !== "range") return;
+    var o = document.querySelector('#beautyBody .val[data-out="' + r.dataset.k + '"]');
+    if (o) o.textContent = r.value;
+  });
+  $("beautyBody").addEventListener("change", async function(e){
+    var r = e.target; if (!r || r.type !== "range") return;
+    var patch = {}; patch[r.dataset.k] = Number(r.value);
+    await control({ action:"settings", beauty:patch });
+    poll();
+  });
+  $("btnCopy").addEventListener("click", async function(){
+    var url = $("phoneUrl").textContent;
+    try{ await navigator.clipboard.writeText(url); toast("已复制手机访问地址"); }
+    catch(e){
+      var r = document.createRange(); r.selectNodeContents($("phoneUrl"));
+      var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      toast("已选中地址，请按 Ctrl+C 复制");
+    }
+  });
+
+  attachPreview();
+  poll();
+})();
+</script>
+</body>
+</html>

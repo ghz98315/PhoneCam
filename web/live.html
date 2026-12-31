@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PhoneCam · 直播画面</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<style>
+  /* 纯画面页：给 OBS「浏览器源」或任意浏览器取用，只显示手机推来的画面。
+     参数：?mirror=1 水平镜像 | ?bg=green 绿幕底（#00B140）| ?bg=transparent 透明底 |
+           ?hint=1 暂无画面时显示等待提示（默认关闭，方便直接进直播画面）| ?fit=cover 铺满裁切（默认 contain） */
+  html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}
+  body.transparent{background:transparent}
+  body.green{background:#00b140}
+  #v{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;display:block;background:inherit}
+  body.cover #v{object-fit:cover}
+  body.mirror #v{transform:scaleX(-1)}
+  #hint{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:2;display:none;
+    padding:8px 16px;border-radius:999px;background:rgba(8,14,22,.72);color:#cfe0ef;
+    font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;white-space:nowrap;pointer-events:none}
+  body.hint-on #hint{display:block}
+  body.live #hint{display:none}
+</style>
+</head>
+<body>
+<img id="v" alt="" src="/stream.mjpeg">
+<div id="hint">等待手机画面…</div>
+<script>
+(function(){
+  var q = new URLSearchParams(location.search);
+  var body = document.body;
+  var img = document.getElementById("v");
+  if (q.get("mirror") === "1" || q.get("mirror") === "true") body.classList.add("mirror");
+  if (q.get("fit") === "cover") body.classList.add("cover");
+  var bg = (q.get("bg") || "").toLowerCase();
+  if (bg === "green" || bg === "chroma") body.classList.add("green");
+  else if (bg === "transparent" || bg === "none") body.classList.add("transparent");
+  if (q.get("hint") === "1" || q.get("hint") === "true") body.classList.add("hint-on");
+
+  var reTimer = null;
+  function reconnect(){
+    if (reTimer) return;
+    reTimer = setTimeout(function(){
+      reTimer = null;
+      img.src = "/stream.mjpeg?t=" + Date.now();
+    }, 1000);
+  }
+  img.addEventListener("error", function(){
+    body.classList.remove("live");
+    reconnect();
+  });
+  /* 首帧到达（Chromium 只在第一帧触发 load；后续帧静默更新） */
+  img.addEventListener("load", function(){
+    body.classList.add("live");
+  });
+
+  /* 看门狗：每 2.5s 查 /api/status 的累计帧数；曾经有帧而 2 次都不涨 → 重建连接。
+     没收到过帧时不重连（避免服务端在无帧时堆积等待线程），仅靠 error 事件兜底。 */
+  var lastTotal = 0, stale = 0, fails = 0;
+  setInterval(function(){
+    fetch("/api/status", {cache: "no-store"}).then(function(r){ return r.json(); }).then(function(d){
+      fails = 0;
+      var tot = (d && d.stream && d.stream.total_frames) || 0;
+      if (tot > lastTotal){
+        lastTotal = tot; stale = 0;
+        body.classList.add("live");
+      } else if (lastTotal > 0){
+        stale++;
+        if (stale >= 2){ stale = 0; lastTotal = 0; body.classList.remove("live"); reconnect(); }
+      }
+    }).catch(function(){
+      fails++;
+      if (fails >= 2){ fails = 0; if (lastTotal > 0){ lastTotal = 0; body.classList.remove("live"); reconnect(); } }
+    });
+  }, 2500);
+
+  /* 立即用带时间戳的地址起一次流，避免初始 src 抢跑 */
+  img.src = "/stream.mjpeg?t=" + Date.now();
+})();
+</script>
+</body>
+</html>

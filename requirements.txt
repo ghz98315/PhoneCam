@@ -1,0 +1,8 @@
+# PhoneCam 运行依赖（Python 3.10+）
+# 核心推流/预览/控制 API 仅依赖标准库；以下为虚拟摄像头、二维码、画面处理与 HTTPS 证书的依赖。
+pyvirtualcam>=0.13      # 虚拟摄像头输出（Windows 需安装 OBS Virtual Camera 驱动）
+pillow>=10.0            # 帧解码/letterbox/镜像/快照
+numpy>=1.24             # pyvirtualcam 帧数组
+qrcode>=7.4             # 控制台接入二维码（可选，缺失时仅显示地址）
+cryptography>=41        # 生成自签 HTTPS 证书（不依赖外部 openssl；缺失时回退 openssl）
+# 外部工具：ffmpeg（录制 MP4 需要，需在 PATH 中）

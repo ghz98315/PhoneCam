@@ -1,0 +1,1358 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#05090e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PhoneCam">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/favicon.ico">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>PhoneCam · 手机摄像头</title>
+<style>
+:root{ --acc:#2dd4a7; --acc2:#38bdf8; --warn:#fbbf24; --bad:#f87171; --tx:#eaf2fa; --mut:#8ea2b8; --line:rgba(255,255,255,.1); }
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden;background:#05090e;color:var(--tx);
+  font:14px/1.45 "PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  -webkit-user-select:none;user-select:none}
+#video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:0}
+#video.mirrored{transform:scaleX(-1)}
+#video.rot180{transform:rotate(180deg)}
+#video.mirrored.rot180{transform:scaleX(-1) rotate(180deg)}
+#video.ghidden{visibility:hidden}
+#view{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:0;display:none}
+#view.show{display:block}
+#view.mirrored{transform:scaleX(-1)}
+.shade-top{position:fixed;left:0;right:0;top:0;height:130px;z-index:1;pointer-events:none;
+  background:linear-gradient(180deg,rgba(3,7,12,.72),rgba(3,7,12,0))}
+.shade-bottom{position:fixed;left:0;right:0;bottom:0;height:46vh;z-index:1;pointer-events:none;
+  background:linear-gradient(0deg,rgba(3,7,12,.82) 30%,rgba(3,7,12,0))}
+
+.topbar{position:fixed;left:0;right:0;top:0;z-index:3;display:flex;align-items:center;justify-content:space-between;
+  padding:calc(env(safe-area-inset-top,0px) + 12px) 14px 0;gap:8px}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;
+  background:rgba(8,14,22,.62);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  border:1px solid var(--line);font-size:13px;max-width:56vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--mut);flex:none;transition:.2s}
+.pill.ok .dot{background:var(--acc);box-shadow:0 0 10px var(--acc)}
+.pill.warn .dot{background:var(--warn);box-shadow:0 0 10px var(--warn);animation:blink 1.2s infinite}
+.pill.bad .dot{background:var(--bad);box-shadow:0 0 10px var(--bad)}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.35}}
+.top-actions{display:flex;align-items:center;gap:8px;flex:none}
+.round{width:42px;height:42px;border-radius:50%;border:1px solid var(--line);background:rgba(8,14,22,.62);
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:var(--tx);display:grid;place-items:center;flex:none}
+.round:active{transform:scale(.94)}
+.bpill{height:42px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:rgba(8,14,22,.62);
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:var(--tx);font-size:13px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.bpill b{color:#9ff0dc;font-weight:600}
+.bpill.off b{color:var(--mut);font-weight:400}
+.bpill.on{border-color:rgba(45,212,167,.5);box-shadow:0 0 0 1px rgba(45,212,167,.18) inset}
+.bpill:active{transform:scale(.96)}
+
+.sheet{position:fixed;left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);z-index:3;
+  background:rgba(11,18,27,.78);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border:1px solid var(--line);border-radius:22px;padding:14px 14px 14px;box-shadow:0 16px 48px rgba(0,0,0,.5)}
+body.beauty-open .sheet, body.beauty-open .shade-bottom{display:none}
+/* 设置面板可收起：收起后只留底部一个小按钮，方便观察画面 */
+body.sheet-min .sheet, body.sheet-min .shade-bottom{display:none}
+.sheet-handle{display:block;width:100%;height:24px;margin:-4px 0 6px;padding:0;border:0;background:none;
+  color:var(--mut);font-size:12px;letter-spacing:.2px}
+.sheet-mini{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);transform:translateX(-50%);z-index:4;
+  display:none;align-items:center;gap:6px;height:38px;padding:0 18px;border-radius:999px;
+  border:1px solid var(--line);background:rgba(8,14,22,.62);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  color:var(--tx);font-size:13px;white-space:nowrap}
+body.sheet-min .sheet-mini{display:inline-flex}
+body.beauty-open .sheet-mini{display:none !important}
+.sheet-mini:active{transform:translateX(-50%) scale(.96)}
+
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.stats>div{background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.06);border-radius:14px;padding:8px 6px;text-align:center}
+.stats b{display:block;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:.3px;line-height:1.2}
+.stats span{color:var(--mut);font-size:11px}
+
+.cta{width:100%;height:50px;border:0;border-radius:15px;font-size:16px;font-weight:650;letter-spacing:.5px;
+  background:linear-gradient(180deg,#34ddb0,#15ad86);color:#04241c;transition:.15s;display:flex;align-items:center;justify-content:center;gap:8px}
+.cta:active{transform:scale(.985);filter:brightness(.96)}
+.cta.paused{background:linear-gradient(180deg,#3b4d61,#2a3a4c);color:#e6eff8}
+
+.seg{display:flex;gap:4px;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.06);border-radius:13px;padding:3px;margin-top:10px}
+.seg button{flex:1;height:36px;border:0;border-radius:10px;background:transparent;color:var(--mut);font-size:13px;font-weight:500}
+.seg button.on{background:rgba(45,212,167,.18);color:#9ff0dc;box-shadow:inset 0 0 0 1px rgba(45,212,167,.45)}
+.seg button:active{transform:scale(.97)}
+
+.qrow{margin-top:12px;display:flex;align-items:center;gap:12px}
+.qrow label{color:var(--mut);font-size:12.5px;flex:none;width:72px}
+.qrow b{color:var(--tx);font-variant-numeric:tabular-nums}
+input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:4px;border-radius:4px;background:rgba(255,255,255,.16);outline:none;margin:0;direction:rtl}
+#rngQ{direction:rtl}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;height:20px;border-radius:50%;background:var(--acc);border:3px solid #0b121b;box-shadow:0 0 0 2px rgba(45,212,167,.35)}
+
+.footrow{margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--mut)}
+.footrow b{color:#cfdcea;font-weight:500}
+.micst{font-size:11.5px;color:var(--mut);max-width:64%;text-align:right;line-height:1.35}
+.micst.ok{color:#6fe0bd}
+.micst.bad{color:#ff9f8f}
+.foothint{margin-top:10px;font-size:11.5px;line-height:1.5;color:var(--mut);text-align:center;opacity:.85}
+.sw{display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+.sw input{position:absolute;opacity:0;pointer-events:none}
+.sw i{width:38px;height:22px;border-radius:999px;background:#263445;position:relative;transition:.2s;flex:none;border:1px solid rgba(255,255,255,.12)}
+.sw i::before{content:"";position:absolute;width:16px;height:16px;border-radius:50%;left:2px;top:2px;background:#93a6ba;transition:.2s}
+.sw input:checked + i{background:rgba(45,212,167,.38);border-color:rgba(45,212,167,.6)}
+.sw input:checked + i::before{transform:translateX(16px);background:var(--acc)}
+
+/* ---------- 美颜面板 ---------- */
+.bpanel{position:fixed;left:0;right:0;bottom:0;z-index:6;display:none;flex-direction:column;
+  background:rgba(10,16,24,.95);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);
+  border-top:1px solid var(--line);border-radius:22px 22px 0 0;padding:14px 14px calc(env(safe-area-inset-bottom,0px) + 12px);
+  box-shadow:0 -18px 50px rgba(0,0,0,.55);max-height:66vh}
+.bpanel.show{display:flex}
+.bp-head{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.bp-head h4{margin:0;font-size:15px;flex:1;font-weight:650}
+.bp-done{height:34px;padding:0 16px;border:0;border-radius:10px;background:linear-gradient(180deg,#34ddb0,#15ad86);color:#04241c;font-weight:650;font-size:13px}
+.bp-tabs{display:flex;gap:4px;background:rgba(255,255,255,.055);border:1px solid rgba(255,255,255,.06);border-radius:12px;padding:3px;margin-bottom:10px}
+.bp-tabs button{flex:1;height:34px;border:0;border-radius:9px;background:transparent;color:var(--mut);font-size:13px}
+.bp-tabs button.on{background:rgba(45,212,167,.18);color:#9ff0dc;box-shadow:inset 0 0 0 1px rgba(45,212,167,.45)}
+.bp-body{overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1;min-height:0;padding-bottom:2px;transition:opacity .15s}
+.bp-body.disabled{opacity:.38;pointer-events:none}
+.bp-page.hide{display:none}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 10px}
+.chips button{height:32px;padding:0 13px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.05);color:#cfe0ef;font-size:12.5px}
+.chips button.on{background:rgba(45,212,167,.18);color:#9ff0dc;border-color:rgba(45,212,167,.55)}
+.chips button:active{transform:scale(.96)}
+.brow{display:flex;align-items:center;gap:10px;margin:9px 0}
+.brow label{width:46px;flex:none;color:var(--mut);font-size:12.5px}
+.brow input[type=range]{direction:ltr;flex:1;min-width:0}
+.brow b{width:32px;flex:none;text-align:right;font-size:12.5px;font-variant-numeric:tabular-nums;color:var(--tx)}
+.bhint{color:var(--mut);font-size:11.5px;line-height:1.5;margin:2px 0 8px}
+
+.fatal{position:fixed;inset:0;z-index:20;background:#070c13;display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px 26px;gap:12px}
+.fatal.show{display:flex}
+.fatal .ic{width:64px;height:64px;border-radius:20px;background:rgba(248,113,113,.1);border:1px solid rgba(248,113,113,.35);display:grid;place-items:center;color:var(--bad)}
+.fatal h2{margin:0;font-size:18px}
+.fatal p{margin:0;color:var(--mut);font-size:13.5px;max-width:340px;line-height:1.7}
+.fatal button{margin-top:8px;height:42px;padding:0 22px;border-radius:12px;border:0;background:linear-gradient(180deg,#34ddb0,#15ad86);color:#04241c;font-weight:650;font-size:14px}
+</style>
+</head>
+<body>
+<video id="video" playsinline autoplay muted></video>
+<canvas id="view" aria-hidden="true"></canvas>
+<div class="shade-top"></div>
+<div class="shade-bottom"></div>
+
+<div class="topbar">
+  <div class="pill" id="pill"><span class="dot"></span><span id="pillText">正在初始化…</span></div>
+  <div class="top-actions">
+    <button class="bpill" id="btnBeauty" aria-label="美颜设置">美颜 <b id="beautyLabel">自然</b></button>
+    <button class="round" id="btnFlip" aria-label="切换摄像头">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+    </button>
+  </div>
+</div>
+
+<div class="sheet">
+  <button class="sheet-handle" id="btnSheetMin" aria-label="收起设置">收起设置 ▾</button>
+  <div class="stats">
+    <div><b id="stFps">0</b><span>帧率 fps</span></div>
+    <div><b id="stKbps">0</b><span>码率 kbps</span></div>
+    <div><b id="stRtt">–</b><span>延迟 ms</span></div>
+  </div>
+  <button class="cta" id="btnStream">暂停推流</button>
+
+  <div class="seg" id="segRes">
+    <button data-v="640">流畅</button>
+    <button data-v="854">标清</button>
+    <button data-v="1280">高清</button>
+    <button data-v="1920">全高清</button>
+  </div>
+  <div class="seg" id="segFps">
+    <button data-v="15">15 fps</button>
+    <button data-v="24">24 fps</button>
+    <button data-v="30">30 fps</button>
+  </div>
+
+  <div class="qrow">
+    <label>画质 <b id="qVal">0.86</b></label>
+    <input type="range" id="rngQ" min="0.50" max="0.95" step="0.01" value="0.86">
+  </div>
+
+  <div class="footrow">
+    <span>镜头：<b id="camLabel">默认</b></span>
+    <label class="sw"><input type="checkbox" id="swMirror"><i></i>镜像预览</label>
+  </div>
+  <div class="footrow">
+    <label class="sw"><input type="checkbox" id="swRotate"><i></i>旋转 180°</label>
+    <span>手机倒置安装时开启</span>
+  </div>
+  <div class="footrow">
+    <label class="sw"><input type="checkbox" id="swMic" checked><i></i>麦克风录音</label>
+    <span class="micst" id="micLabel">未开启</span>
+  </div>
+  <div class="foothint">把本页「添加到桌面」可像 App 一样从手机桌面直接打开 · 电脑地址 <b id="srvAddr"></b></div>
+</div>
+<button class="sheet-mini" id="btnSheetOpen" aria-label="展开设置">设置 ▴</button>
+
+<!-- 美颜面板（参考直播伴侣「摄像头美颜」的 美肤 / 调色 / 滤镜 三个页签） -->
+<div class="bpanel" id="bpanel">
+  <div class="bp-head">
+    <h4>人像美颜</h4>
+    <label class="sw"><input type="checkbox" id="swBeauty"><i></i>开启美颜</label>
+    <button class="bp-done" id="btnBeautyDone">完成</button>
+  </div>
+  <div class="bp-tabs" id="bpTabs">
+    <button data-tab="skin" class="on">美肤</button>
+    <button data-tab="grade">调色</button>
+    <button data-tab="filter">滤镜</button>
+  </div>
+  <div class="bp-body" id="bpBody">
+    <div class="bp-page" data-page="skin">
+      <div class="chips" id="presetChips">
+        <button data-preset="natural">自然</button>
+        <button data-preset="fair">白皙</button>
+        <button data-preset="rosy">好气色</button>
+        <button data-preset="creamy">奶油肌</button>
+        <button data-preset="clear">通透</button>
+      </div>
+      <div class="brow"><label>磨皮</label><input type="range" data-k="smooth" min="0" max="100" step="1"><b data-out="smooth">30</b></div>
+      <div class="brow"><label>匀肤</label><input type="range" data-k="even" min="0" max="100" step="1"><b data-out="even">30</b></div>
+      <div class="brow"><label>柔光</label><input type="range" data-k="glow" min="0" max="100" step="1"><b data-out="glow">24</b></div>
+      <div class="brow"><label>美白</label><input type="range" data-k="whiten" min="0" max="100" step="1"><b data-out="whiten">16</b></div>
+      <div class="brow"><label>红润</label><input type="range" data-k="rosy" min="0" max="100" step="1"><b data-out="rosy">12</b></div>
+      <div class="brow"><label>降噪</label><input type="range" data-k="denoise" min="0" max="100" step="1"><b data-out="denoise">45</b></div>
+      <div class="brow"><label>清晰</label><input type="range" data-k="clarity" min="0" max="100" step="1"><b data-out="clarity">0</b></div>
+      <div class="brow"><label>锐化</label><input type="range" data-k="sharpen" min="0" max="100" step="1"><b data-out="sharpen">0</b></div>
+      <p class="bhint">想要 iVCam 那种柔和均匀：匀肤 25–40、柔光 20–35、降噪 40–60、磨皮 25–45，清晰/锐化保持 0。降噪靠帧间融合，暗光更明显；快速移动时自动减弱不会拖影。手机性能不足时优先降低分辨率。</p>
+    </div>
+    <div class="bp-page hide" data-page="grade">
+      <div class="brow"><label>亮度</label><input type="range" data-k="brightness" min="-50" max="50" step="1"><b data-out="brightness">0</b></div>
+      <div class="brow"><label>对比度</label><input type="range" data-k="contrast" min="-50" max="50" step="1"><b data-out="contrast">0</b></div>
+      <div class="brow"><label>饱和度</label><input type="range" data-k="saturation" min="-50" max="50" step="1"><b data-out="saturation">0</b></div>
+      <div class="brow"><label>色温</label><input type="range" data-k="temp" min="-50" max="50" step="1"><b data-out="temp">0</b></div>
+      <p class="bhint">亮度/对比度/饱和度/色温作用在整幅画面上；左端为冷，右端为暖。</p>
+    </div>
+    <div class="bp-page hide" data-page="filter">
+      <div class="chips" id="filterChips">
+        <button data-filter="none">原生</button>
+        <button data-filter="cold">冷白皮</button>
+        <button data-filter="pink">粉瓷</button>
+        <button data-filter="soft">柔和</button>
+        <button data-filter="warm">暖阳</button>
+        <button data-filter="cream">奶油</button>
+        <button data-filter="film">胶片</button>
+        <button data-filter="fresh">清透</button>
+      </div>
+      <div class="brow"><label>强度</label><input type="range" data-k="filter_strength" min="0" max="100" step="1"><b data-out="filter_strength">0</b></div>
+      <p class="bhint">滤镜叠加在美肤之上，只调画面氛围，不改变脸型。</p>
+    </div>
+  </div>
+</div>
+
+<div class="fatal" id="fatal">
+  <div class="ic">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+  </div>
+  <h2 id="fatalTitle">无法使用摄像头</h2>
+  <p id="fatalDesc"></p>
+  <button id="btnRetry">重试</button>
+</div>
+
+<!-- 美颜片元着色器（2.0）：时域降噪 → 肤色掩膜 → 双边磨皮 → 大半径匀肤 → 清晰/锐化 → 美白/红润 → 调色 → 柔光 → 滤镜 -->
+<script id="beautyFrag" type="x-shader/x-fragment">
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 vUV;
+uniform sampler2D uTex;
+uniform sampler2D uPrev;
+uniform float uHasPrev;
+uniform vec2 uTexel;
+uniform float uRadius, uEvenR, uGlowR;
+uniform float uBeautyOn, uSmooth, uWhiten, uRosy, uEven, uGlow, uDenoise;
+uniform float uClarity, uSharpen;
+uniform float uBright, uContrast, uSat, uTemp, uFilterId, uFilterStrength;
+uniform float uRotate;
+
+float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+float skinMask(vec3 c){
+  float y = luma(c);
+  float cb = (c.b - y) * 0.564 + 0.5;
+  float cr = (c.r - y) * 0.713 + 0.5;
+  float m = smoothstep(0.08, 0.22, y) * (1.0 - smoothstep(0.92, 1.0, y));
+  m *= smoothstep(0.27, 0.34, cb) * (1.0 - smoothstep(0.48, 0.56, cb));
+  m *= smoothstep(0.51, 0.57, cr) * (1.0 - smoothstep(0.68, 0.76, cr));
+  return m;
+}
+
+/* 双边保边采样：颜色差越大权重越低，只模糊同一材质内部 */
+vec4 bt(vec2 uv, vec3 c, float dx, float dy){
+  vec3 s = texture2D(uTex, uv + vec2(uTexel.x * dx, uTexel.y * dy)).rgb;
+  vec3 d = s - c;
+  float w = exp(-dot(d, d) * 55.0);
+  return vec4(s * w, w);
+}
+
+vec3 smoothSkin(vec2 uv, vec3 c, float r){
+  vec4 acc = vec4(c, 1.0);
+  acc += bt(uv, c, r, 0.0);
+  acc += bt(uv, c, -r, 0.0);
+  acc += bt(uv, c, 0.0, r);
+  acc += bt(uv, c, 0.0, -r);
+  float q = r * 0.72;
+  acc += bt(uv, c, q, q);
+  acc += bt(uv, c, -q, q);
+  acc += bt(uv, c, q, -q);
+  acc += bt(uv, c, -q, -q);
+  float r2 = r * 2.1;
+  acc += bt(uv, c, r2, 0.0);
+  acc += bt(uv, c, -r2, 0.0);
+  acc += bt(uv, c, 0.0, r2);
+  acc += bt(uv, c, 0.0, -r2);
+  return acc.rgb / max(acc.a, 0.0001);
+}
+
+/* 匀肤：更大半径的保边低频采样，把肤色斑块/暗沉拉平，同时不越过五官边界 */
+vec3 evenSkin(vec2 uv, vec3 c, float r){
+  vec4 acc = vec4(c, 1.0);
+  float q = r * 0.7071;
+  acc += bt(uv, c, r, 0.0);
+  acc += bt(uv, c, -r, 0.0);
+  acc += bt(uv, c, 0.0, r);
+  acc += bt(uv, c, 0.0, -r);
+  acc += bt(uv, c, q, q);
+  acc += bt(uv, c, -q, q);
+  acc += bt(uv, c, q, -q);
+  acc += bt(uv, c, -q, -q);
+  return acc.rgb / max(acc.a, 0.0001);
+}
+
+/* 柔光采样：不保边的大半径均值，刻意扩散高光、压低局部反差（柔光镜效果） */
+vec3 glowField(vec2 uv, float r){
+  vec3 a = vec3(0.0);
+  float q = r * 0.7071;
+  a += texture2D(uTex, uv + vec2( r, 0.0) * uTexel).rgb;
+  a += texture2D(uTex, uv + vec2(-r, 0.0) * uTexel).rgb;
+  a += texture2D(uTex, uv + vec2(0.0,  r) * uTexel).rgb;
+  a += texture2D(uTex, uv + vec2(0.0, -r) * uTexel).rgb;
+  a += texture2D(uTex, uv + vec2( q,  q) * uTexel).rgb;
+  a += texture2D(uTex, uv + vec2(-q,  q) * uTexel).rgb;
+  a += texture2D(uTex, uv + vec2( q, -q) * uTexel).rgb;
+  a += texture2D(uTex, uv + vec2(-q, -q) * uTexel).rgb;
+  return a * 0.125;
+}
+
+vec3 detailAt(vec2 uv, vec3 c){
+  vec3 n = texture2D(uTex, uv + vec2(uTexel.x, 0.0)).rgb
+         + texture2D(uTex, uv - vec2(uTexel.x, 0.0)).rgb
+         + texture2D(uTex, uv + vec2(0.0, uTexel.y)).rgb
+         + texture2D(uTex, uv - vec2(0.0, uTexel.y)).rgb;
+  return c - n * 0.25;
+}
+
+void main(){
+  vec2 uv = (uRotate > 0.5) ? vec2(1.0 - vUV.x, 1.0 - vUV.y) : vUV;
+  vec3 src = texture2D(uTex, uv).rgb;
+  if (uBeautyOn < 0.5) { gl_FragColor = vec4(src, 1.0); return; }
+  vec3 c = src;
+  float m = skinMask(src);
+
+  /* 1. 磨皮（保边低通，皮肤权重高、背景权重低） */
+  if (uSmooth > 0.001) {
+    vec3 bs = smoothSkin(uv, src, uRadius);
+    c = mix(c, bs, clamp(uSmooth * 0.90, 0.0, 0.90) * (0.25 + 0.75 * m));
+  }
+  /* 2. 匀肤（大半径低频拉平，主要在皮肤上生效） */
+  if (uEven > 0.001) {
+    vec3 be = evenSkin(uv, src, uEvenR);
+    c = mix(c, be, clamp(uEven * 0.55, 0.0, 0.55) * (0.15 + 0.85 * m));
+  }
+  /* 3. 细节：清晰/锐化（默认 0；需要更"通透锐利"时才加，加多会放大噪点） */
+  if (uSharpen > 0.001 || uClarity > 0.001) {
+    vec3 d = detailAt(uv, src);
+    c += d * (uSharpen * 1.25 + uClarity * 1.10 * (0.15 + 0.85 * m));
+  }
+  /* 4. 美白 / 红润 */
+  c += (1.0 - c) * (uWhiten * 0.62) * (0.15 + 0.85 * m);
+  c += vec3(0.105, 0.016, 0.04) * (uRosy * m);
+  c = clamp(c, 0.0, 1.0);
+
+  /* 5. 调色 */
+  c += uBright;
+  c = (c - 0.5) * (1.0 + uContrast) + 0.5;
+  c = mix(vec3(luma(c)), c, 1.0 + uSat);
+  c += uTemp * vec3(0.085, 0.02, -0.085);
+  c = clamp(c, 0.0, 1.0);
+
+  /* 6. 柔光：高光扩散 + 暗部轻微抬升，画面更柔和、反差更小 */
+  if (uGlow > 0.001) {
+    vec3 g = glowField(uv, uGlowR);
+    float gl = clamp(uGlow, 0.0, 1.0);
+    c = c + g * (1.0 - c) * (gl * 0.46);
+    c = c + vec3(0.020, 0.017, 0.015) * gl;
+    c = clamp(c, 0.0, 1.0);
+  }
+
+  /* 7. 滤镜 */
+  if (uFilterStrength > 0.001) {
+    vec3 f = c;
+    if (uFilterId > 0.5 && uFilterId < 1.5) {            /* 冷白皮 */
+      f = c * vec3(0.93, 0.98, 1.06) + vec3(0.025, 0.035, 0.05);
+      f = mix(vec3(luma(f)), f, 0.92);
+    } else if (uFilterId < 2.5) {                         /* 粉瓷 */
+      f = c * vec3(1.06, 0.985, 1.02) + vec3(0.035, 0.015, 0.03);
+    } else if (uFilterId < 3.5) {                         /* 柔和 */
+      f = (c - 0.5) * 0.9 + 0.54;
+      f = mix(vec3(luma(f)), f, 0.93);
+      f *= vec3(1.02, 1.0, 0.98);
+    } else if (uFilterId < 4.5) {                         /* 暖阳 */
+      f = c * vec3(1.05, 1.005, 0.93) + vec3(0.02, 0.01, 0.0);
+    } else if (uFilterId < 5.5) {                         /* 奶油 */
+      f = pow(max(c, vec3(0.0)), vec3(0.90)) * vec3(1.045, 1.0, 0.94) + 0.012;
+      f = mix(vec3(luma(f)), f, 0.92);
+    } else if (uFilterId < 6.5) {                         /* 胶片 */
+      float fl = luma(c);
+      f = mix(vec3(fl), c, 0.84);
+      f = (f - 0.5) * 1.10 + 0.5;
+      f += (1.0 - smoothstep(0.0, 0.5, fl)) * vec3(-0.015, 0.01, 0.03);
+      f += smoothstep(0.5, 1.0, fl) * vec3(0.03, 0.012, -0.02);
+    } else if (uFilterId < 7.5) {                         /* 清透 */
+      f = c * 1.035 + vec3(-0.010, 0.004, 0.018);
+      f = mix(vec3(luma(f)), f, 1.04);
+    }
+    c = mix(c, clamp(f, 0.0, 1.0), clamp(uFilterStrength, 0.0, 1.0));
+  }
+
+  /* 8. 时域降噪：静止区域与上一帧融合（压噪点、防闪烁），运动区域几乎不融合（无拖影） */
+  if (uHasPrev > 0.5 && uDenoise > 0.001) {
+    vec3 prev = texture2D(uPrev, uv).rgb;
+    float dl = abs(luma(c) - luma(prev));
+    float dc = distance(c, prev);
+    float motion = smoothstep(0.018, 0.080, max(dl, dc * 0.6));
+    float w = clamp(uDenoise, 0.0, 1.0) * 0.82 * (1.0 - motion);
+    c = mix(c, prev, w);
+  }
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+</script>
+
+<script id="presentFrag" type="x-shader/x-fragment">
+precision mediump float;
+varying vec2 vUV;
+uniform sampler2D uTex;
+void main(){ gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }
+</script>
+
+<script>
+(function(){
+  "use strict";
+  var $ = function(id){ return document.getElementById(id); };
+  var ua = navigator.userAgent || "";
+  var deviceName = /iPhone|iPad|iPod/.test(ua) ? "iPhone" : (/Android/.test(ua) ? "Android 手机" : "手机");
+  var PRESET_LABEL = { natural:"自然", fair:"白皙", rosy:"好气色", creamy:"奶油肌", clear:"通透", custom:"自定义" };
+  var FILTER_IDS = { none:0, cold:1, pink:2, soft:3, warm:4, cream:5, film:6, fresh:7 };
+
+  var S = {
+    ws: null, wsReady: false, kicked: false, closedByServer: false,
+    stream: null, track: null, video: $("video"), view: $("view"),
+    running: false, streaming: false, busy: false, pumpTimer: null,
+    settings: { mirror:false, rotate:0, max_width:1280, fps:30, quality:0.86,
+      beauty: { on:true, preset:"natural", smooth:30, whiten:16, rosy:12, even:30, glow:24, denoise:45,
+                clarity:0, sharpen:0,
+                brightness:0, contrast:0, saturation:0, temp:0, filter:"none", filter_strength:0 } },
+    canvas: null, ctx: null, glOk: false,
+    facing: "user", deviceId: null, devices: [], devIndex: -1,
+    dropped: 0, statFrames: 0, statBytes: 0, lastStatAt: performance.now(),
+    fps: 0, kbps: 0, rtt: null, wakeLock: null, reconnectDelay: 600,
+    dragKey: null,
+    /* 声音：录制期间把手机麦克风用 MediaRecorder 编成压缩音频，经 WS 发给电脑合进 MP4 */
+    micStream: null, micOn: false, recWanted: false, mr: null,
+    /* 视频编码：cfg=服务端配置；enc=WebCodecs 硬编器（H.264）；为空时走 JPEG 链路 */
+    cfg: null, enc: null, encW: 0, encH: 0, encFps: 0, encKey: true, encCount: 0, encBroken: false,
+    encErr: "", spspps: null, nalLen: 4, codec: "jpeg"
+  };
+
+  /* ------------------------------------------------ WebGL 美颜渲染（多遍：离屏 FBO + 时域历史 + 呈现） */
+  var GL = { gl:null, prog:null, presProg:null, tex:null, buf:null, u:{}, pu:{},
+             fbo:[null,null], fboTex:[null,null], fw:0, fh:0, fbOk:false,
+             prevIdx:0, curIdx:1, hasPrev:false };
+
+  function initGL(canvas, video){
+    var gl = null;
+    var opts = { alpha:false, antialias:false, depth:false, stencil:false, preserveDrawingBuffer:true, powerPreference:"high-performance" };
+    try{ gl = canvas.getContext("webgl", opts) || canvas.getContext("experimental-webgl", opts); }catch(e){}
+    if (!gl) return false;
+    var vsSrc = "attribute vec2 aPos; varying vec2 vUV;" +
+                "void main(){ vUV = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5); gl_Position = vec4(aPos, 0.0, 1.0); }";
+    function compile(type, src){
+      var sh = gl.createShader(type);
+      gl.shaderSource(sh, src); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)){
+        var err = gl.getShaderInfoLog(sh);
+        if (window.console) console.warn("PhoneCam shader error:", err);
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    }
+    function link(fsSrc){
+      var vs = compile(gl.VERTEX_SHADER, vsSrc), fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+      if (!vs || !fs) return null;
+      var prog = gl.createProgram();
+      gl.bindAttribLocation(prog, 0, "aPos");
+      gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)){
+        if (window.console) console.warn("PhoneCam link error:", gl.getProgramInfoLog(prog));
+        return null;
+      }
+      return prog;
+    }
+    var prog = link($("beautyFrag").textContent);
+    if (!prog) return false;
+    var presProg = link($("presentFrag").textContent);
+    if (!presProg) return false;
+
+    var buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    var tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    GL.gl = gl; GL.prog = prog; GL.presProg = presProg; GL.tex = tex; GL.buf = buf; GL.u = {}; GL.pu = {};
+    ["uTex","uPrev","uHasPrev","uTexel","uRadius","uEvenR","uGlowR","uBeautyOn","uSmooth","uWhiten","uRosy",
+     "uEven","uGlow","uDenoise","uClarity","uSharpen","uBright","uContrast","uSat","uTemp","uFilterId","uFilterStrength","uRotate"]
+      .forEach(function(n){ GL.u[n] = gl.getUniformLocation(prog, n); });
+    GL.pu.uTex = gl.getUniformLocation(presProg, "uTex");
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    GL.fbOk = false; GL.fw = 0; GL.fh = 0; GL.hasPrev = false;
+    return true;
+  }
+
+  /* 两张离屏纹理做乒乓：一张存上一帧处理结果（时域降噪用），一张写当前帧 */
+  function ensureFBO(w, h){
+    var gl = GL.gl;
+    if (GL.fbOk && GL.fw === w && GL.fh === h) return true;
+    for (var i = 0; i < 2; i++){
+      if (GL.fboTex[i]) gl.deleteTexture(GL.fboTex[i]);
+      if (GL.fbo[i]) gl.deleteFramebuffer(GL.fbo[i]);
+      GL.fboTex[i] = null; GL.fbo[i] = null;
+    }
+    GL.fbOk = false; GL.fw = w; GL.fh = h; GL.hasPrev = false;
+    for (var j = 0; j < 2; j++){
+      var t = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      var f = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      GL.fboTex[j] = t; GL.fbo[j] = f;
+    }
+    var ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, GL.tex);
+    GL.fbOk = ok;
+    if (!ok && window.console) console.warn("PhoneCam: 离屏帧缓冲不可用，时域降噪关闭");
+    return ok;
+  }
+
+  function glDraw(){
+    var gl = GL.gl, v = S.video, b = S.settings.beauty, u = GL.u;
+    if (!gl || !v.videoWidth) return false;
+    var cw = S.canvas.width, ch = S.canvas.height;
+    var smooth = clamp(b.smooth, 0, 100), on = !!b.on;
+    var scale = Math.max(0.6, Math.min(cw, ch) / 720);
+    var radius = (1.2 + 9.5 * (smooth / 100)) * scale;
+
+    /* 上传当前视频帧到单元 0 */
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, GL.tex);
+    try{ gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v); }catch(e){ return false; }
+
+    var useFBO = ensureFBO(cw, ch) && on;
+    var target = useFBO ? GL.fbo[GL.curIdx] : null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+    gl.viewport(0, 0, cw, ch);
+    gl.useProgram(GL.prog);
+    gl.uniform1i(u.uTex, 0);
+    gl.uniform2f(u.uTexel, 1 / cw, 1 / ch);
+    gl.uniform1f(u.uRadius, radius);
+    gl.uniform1f(u.uEvenR, radius * 2.4 + 4.0 * scale);
+    gl.uniform1f(u.uGlowR, 14.0 * scale);
+    gl.uniform1f(u.uBeautyOn, on ? 1 : 0);
+    gl.uniform1f(u.uSmooth, smooth / 100);
+    gl.uniform1f(u.uWhiten, clamp(b.whiten, 0, 100) / 100);
+    gl.uniform1f(u.uRosy, clamp(b.rosy, 0, 100) / 100);
+    gl.uniform1f(u.uEven, clamp(b.even, 0, 100) / 100);
+    gl.uniform1f(u.uGlow, clamp(b.glow, 0, 100) / 100);
+    gl.uniform1f(u.uDenoise, clamp(b.denoise, 0, 100) / 100);
+    gl.uniform1f(u.uClarity, clamp(b.clarity, 0, 100) / 100);
+    gl.uniform1f(u.uSharpen, clamp(b.sharpen, 0, 100) / 100);
+    gl.uniform1f(u.uBright, clamp(b.brightness, -50, 50) / 200);
+    gl.uniform1f(u.uContrast, clamp(b.contrast, -50, 50) / 150);
+    gl.uniform1f(u.uSat, clamp(b.saturation, -50, 50) / 100);
+    gl.uniform1f(u.uTemp, clamp(b.temp, -50, 50) / 100);
+    gl.uniform1f(u.uFilterId, FILTER_IDS[b.filter] || 0);
+    gl.uniform1f(u.uFilterStrength, b.filter === "none" ? 0 : clamp(b.filter_strength, 0, 100) / 100);
+    gl.uniform1f(u.uRotate, Number(S.settings.rotate) === 180 ? 1 : 0);
+
+    if (useFBO){
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, GL.fboTex[GL.prevIdx]);
+      gl.uniform1i(u.uPrev, 1);
+      gl.uniform1f(u.uHasPrev, (GL.hasPrev && clamp(b.denoise, 0, 100) > 0) ? 1 : 0);
+    } else {
+      gl.uniform1i(u.uPrev, 0);
+      gl.uniform1f(u.uHasPrev, 0);
+    }
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    if (useFBO){
+      /* 把处理结果呈现到屏幕画布（后续 toBlob 从此处取图） */
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, cw, ch);
+      gl.useProgram(GL.presProg);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, GL.fboTex[GL.curIdx]);
+      gl.uniform1i(GL.pu.uTex, 1);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      var t = GL.prevIdx; GL.prevIdx = GL.curIdx; GL.curIdx = t;
+      GL.hasPrev = true;
+    } else {
+      GL.hasPrev = false;
+    }
+    return true;
+  }
+
+  /* 初始化渲染后端：优先 WebGL（美颜），失败退回 2D 画布（仅推流，无美颜） */
+  S.glOk = initGL(S.view, S.video);
+  if (S.glOk){
+    S.canvas = S.view; S.ctx = null;
+    S.view.classList.add("show"); S.video.classList.add("ghidden");
+  } else {
+    S.canvas = document.createElement("canvas");
+    S.ctx = S.canvas.getContext("2d", { alpha:false });
+  }
+
+  /* ------------------------------------------------ 小工具 */
+  function clamp(v, a, b){ v = Number(v); return isNaN(v) ? a : Math.max(a, Math.min(b, v)); }
+  function sendJson(obj){
+    if (S.ws && S.ws.readyState === 1){ try{ S.ws.send(JSON.stringify(obj)); }catch(e){} }
+  }
+
+  /* ------------------------------------------------ 界面状态 */
+  function setPill(text, cls){
+    var p = $("pill"); p.className = "pill " + (cls || "");
+    $("pillText").textContent = text;
+  }
+  function fatal(title, desc){
+    $("fatalTitle").textContent = title; $("fatalDesc").textContent = desc;
+    $("fatal").classList.add("show");
+  }
+  function describeCameraError(e){
+    var n = (e && e.name) || "";
+    if (n === "NotAllowedError" || n === "SecurityError") return "摄像头权限被拒绝。请点击浏览器地址栏左侧的站点设置，允许使用摄像头，然后点「重试」。";
+    if (n === "NotFoundError" || n === "DevicesNotFoundError") return "没有检测到可用的摄像头。";
+    if (n === "NotReadableError" || n === "TrackStartError") return "摄像头被其他应用占用或硬件异常，请关闭占用摄像头的应用后重试。";
+    if (n === "OverconstrainedError") return "摄像头不支持所请求的参数，请重试。";
+    return "打开摄像头失败：" + (e && e.message ? e.message : n || "未知错误");
+  }
+  function updateStreamBtn(){
+    var b = $("btnStream");
+    b.textContent = S.streaming ? "暂停推流" : "开始推流";
+    b.classList.toggle("paused", !S.streaming);
+  }
+  function updatePill(){
+    if (S.kicked){ setPill("已被电脑端断开", "bad"); return; }
+    if (S.closedByServer){ setPill("电脑端服务已关闭", "bad"); return; }
+    if (!S.wsReady){ setPill("正在连接电脑…", "warn"); return; }
+    if (S.streaming){ setPill("推流中 · " + S.fps + " fps" + (S.enc ? " · H.264 硬编" : ""), "ok"); }
+    else { setPill("已连接 · 已暂停", ""); }
+  }
+  function syncBeautyUI(){
+    var b = S.settings.beauty;
+    var lbl = b.on ? (PRESET_LABEL[b.preset] || "自定义") : "关闭";
+    $("beautyLabel").textContent = lbl;
+    $("btnBeauty").classList.toggle("on", !!b.on);
+    $("btnBeauty").classList.toggle("off", !b.on);
+    $("swBeauty").checked = !!b.on;
+    $("bpBody").classList.toggle("disabled", !b.on);
+    Array.prototype.forEach.call(document.querySelectorAll("#bpBody input[type=range]"), function(r){
+      var k = r.dataset.k;
+      if (b[k] === undefined) return;
+      if (S.dragKey === k) return;   // 正在拖动的滑块不被回包打断
+      r.value = b[k];
+      var out = document.querySelector('#bpBody b[data-out="' + k + '"]');
+      if (out) out.textContent = b[k];
+    });
+    Array.prototype.forEach.call($("presetChips").children, function(c){
+      c.classList.toggle("on", !!b.on && b.preset === c.dataset.preset);
+    });
+    Array.prototype.forEach.call($("filterChips").children, function(c){
+      c.classList.toggle("on", (b.filter || "none") === c.dataset.filter);
+    });
+  }
+  function syncControls(){
+    var s = S.settings;
+    Array.prototype.forEach.call($("segRes").children, function(b){
+      b.classList.toggle("on", Number(b.dataset.v) === Number(s.max_width));
+    });
+    Array.prototype.forEach.call($("segFps").children, function(b){
+      b.classList.toggle("on", Number(b.dataset.v) === Number(s.fps));
+    });
+    $("rngQ").value = s.quality;
+    $("qVal").textContent = Number(s.quality).toFixed(2);
+    $("swMirror").checked = !!s.mirror;
+    $("swRotate").checked = (Number(s.rotate) === 180);
+    S.video.classList.toggle("mirrored", !!s.mirror);
+    S.view.classList.toggle("mirrored", !!s.mirror);
+    S.video.classList.toggle("rot180", Number(s.rotate) === 180);
+    syncBeautyUI();
+  }
+  function updateStatsUI(){
+    $("stFps").textContent = S.fps;
+    $("stKbps").textContent = S.kbps;
+    $("stRtt").textContent = S.rtt == null ? "–" : S.rtt;
+  }
+
+  /* ------------------------------------------------ WebSocket */
+  function connect(){
+    var proto = location.protocol === "https:" ? "wss:" : "ws:";
+    var url = proto + "//" + location.host + "/ws?role=phone&name=" + encodeURIComponent(deviceName);
+    var ws;
+    try{ ws = new WebSocket(url); }catch(e){ setTimeout(connect, 1500); return; }
+    ws.binaryType = "arraybuffer";
+    S.ws = ws;
+    ws.onopen = function(){
+      S.wsReady = true; S.reconnectDelay = 600;
+      sendHello(); updatePill();
+    };
+    ws.onmessage = function(ev){
+      if (typeof ev.data !== "string") return;
+      var d; try{ d = JSON.parse(ev.data); }catch(e){ return; }
+      if (d.type === "config"){ applyConfig(d); }
+      else if (d.type === "ping"){ sendJson({ type:"pong", t:d.t }); }
+      else if (d.type === "rtt"){ S.rtt = Math.round(Number(d.ms) || 0); updateStatsUI(); }
+      else if (d.type === "record"){
+        S.recWanted = !!d.on;
+        if (S.recWanted) startAudioSend(); else stopAudioSend();
+      }
+      else if (d.type === "replaced"){ S.kicked = true; updatePill(); }
+      else if (d.type === "bye"){ S.closedByServer = true; updatePill(); }
+    };
+    ws.onclose = function(ev){
+      S.wsReady = false;
+      stopAudioSend();
+      if (S.ws === ws) S.ws = null;
+      if (S.kicked || S.closedByServer || ev.code === 4000){ updatePill(); return; }
+      updatePill();
+      setTimeout(connect, S.reconnectDelay);
+      S.reconnectDelay = Math.min(3000, Math.round(S.reconnectDelay * 1.5));
+    };
+    ws.onerror = function(){};
+  }
+  function sendHello(){
+    sendJson({ type:"hello", name:deviceName, w:S.canvas.width, h:S.canvas.height, fps:S.settings.fps, device:(S.track && S.track.label) || "" });
+  }
+
+  /* ------------------------------------------------ 配置（服务端为唯一真相源） */
+  var BEAUTY_KEYS = ["smooth","whiten","rosy","even","glow","denoise","clarity","sharpen","brightness","contrast","saturation","temp","filter_strength"];
+  function applyConfig(d){
+    S.cfg = d;
+    var s = S.settings, b = s.beauty, prev = { mirror:s.mirror, fps:s.fps, max_width:s.max_width, quality:s.quality };
+    if (d.mirror !== undefined) s.mirror = !!d.mirror;
+    if (d.rotate !== undefined){
+      var nr = (Number(d.rotate) === 180) ? 180 : 0;
+      if (s.rotate !== nr){ s.rotate = nr; GL.hasPrev = false; }
+    }
+    if (d.fps !== undefined) s.fps = clamp(d.fps, 5, 60);
+    if (d.max_width !== undefined) s.max_width = [640, 854, 1280, 1920].reduce(function(a, b2){ return Math.abs(b2 - Number(d.max_width)) < Math.abs(a - Number(d.max_width)) ? b2 : a; }, 640);
+    if (d.quality !== undefined) s.quality = clamp(d.quality, 0.3, 0.95);
+    if (d.beauty && typeof d.beauty === "object"){
+      var beautyChanged = false;
+      BEAUTY_KEYS.forEach(function(k){
+        if (d.beauty[k] !== undefined && S.dragKey !== k){
+          var v = Number(d.beauty[k]);
+          if (!isNaN(v) && b[k] !== v){ b[k] = v; beautyChanged = true; }
+        }
+      });
+      if (d.beauty.filter !== undefined && b.filter !== String(d.beauty.filter)){ b.filter = String(d.beauty.filter); beautyChanged = true; }
+      if (d.beauty.on !== undefined && b.on !== !!d.beauty.on){ b.on = !!d.beauty.on; beautyChanged = true; }
+      if (d.beauty.preset !== undefined) b.preset = String(d.beauty.preset);
+      if (beautyChanged) GL.hasPrev = false;   // 参数变了，旧历史帧不再可比
+    }
+    syncControls();
+    if (s.max_width !== prev.max_width) computeCanvas();
+    if (s.fps !== prev.fps && S.track){
+      try{ S.track.applyConstraints({ frameRate:{ ideal:s.fps } }).catch(function(){}); }catch(e){}
+    }
+    sendHello();
+    syncCodec();
+  }
+  function pushSetting(patch){
+    var body = JSON.stringify(Object.assign({ action:"settings" }, patch));
+    fetch("/api/control", { method:"POST", headers:{ "Content-Type":"application/json" }, body:body, cache:"no-store" })
+      .then(function(r){ return r.json(); })
+      .then(function(j){ if (j && j.ok && j.settings) applyConfig(j.settings); })
+      .catch(function(){ if (patch.beauty) applyConfig(patch); });
+  }
+  /* 美颜：本地立即生效（预览不等服务器往返），同时下发到服务端保存并同步给控制台 */
+  function pushBeauty(patch, opts){
+    var b = S.settings.beauty;
+    Object.keys(patch).forEach(function(k){ b[k] = patch[k]; });
+    var touchesParam = Object.keys(patch).some(function(k){ return k !== "on" && k !== "preset"; });
+    if (touchesParam && patch.preset === undefined) b.preset = "custom";
+    syncBeautyUI();
+    pushSetting({ beauty: patch });
+  }
+  function pushPreset(name){
+    pushSetting({ beauty_preset: name });
+  }
+
+  /* ------------------------------------------------ 摄像头 */
+  function stopCamera(){
+    if (S.stream){
+      S.stream.getTracks().forEach(function(t){ try{ t.stop(); }catch(e){} });
+    }
+    S.stream = null; S.track = null;
+  }
+  async function startCamera(){
+    stopCamera();
+    var s = S.settings;
+    var video = { width:{ ideal:1920 }, height:{ ideal:1080 }, frameRate:{ ideal:s.fps } };
+    if (S.deviceId) video.deviceId = { exact:S.deviceId };
+    else video.facingMode = { ideal:S.facing };
+    var stream;
+    try{
+      stream = await navigator.mediaDevices.getUserMedia({ audio:false, video:video });
+    }catch(e){
+      if (e && (e.name === "OverconstrainedError" || e.name === "NotFoundError")){
+        stream = await navigator.mediaDevices.getUserMedia({ audio:false, video:true });
+      } else { throw e; }
+    }
+    S.stream = stream;
+    S.track = stream.getVideoTracks()[0];
+    try{ S.track.applyConstraints({ frameRate:{ ideal:s.fps } }); }catch(e){}
+    /* 连续自动对焦 / 曝光 / 白平衡：这是 iVCam 画面"均匀、不闪"的基础，不支持的机型会静默忽略 */
+    try{
+      var caps = S.track.getCapabilities ? S.track.getCapabilities() : {};
+      var adv = {};
+      if (caps.focusMode && caps.focusMode.indexOf) {
+        if (caps.focusMode.indexOf("continuous") >= 0) adv.focusMode = "continuous";
+      }
+      if (caps.exposureMode && caps.exposureMode.indexOf && caps.exposureMode.indexOf("continuous") >= 0) adv.exposureMode = "continuous";
+      if (caps.whiteBalanceMode && caps.whiteBalanceMode.indexOf && caps.whiteBalanceMode.indexOf("continuous") >= 0) adv.whiteBalanceMode = "continuous";
+      if (Object.keys(adv).length) S.track.applyConstraints({ advanced:[adv] }).catch(function(){});
+    }catch(e){}
+    GL.hasPrev = false;
+    S.video.srcObject = stream;
+    try{ await S.video.play(); }catch(e){}
+    computeCanvas();
+    await refreshDevices();
+    updateStatsUI();
+    syncCodec();
+  }
+  async function refreshDevices(){
+    try{
+      var all = await navigator.mediaDevices.enumerateDevices();
+      S.devices = all.filter(function(d){ return d.kind === "videoinput"; });
+      var cur = S.track && S.track.getSettings ? S.track.getSettings() : {};
+      var idx = S.devices.findIndex(function(d){ return d.deviceId === cur.deviceId; });
+      if (idx >= 0) S.devIndex = idx;
+      var lbl = (S.track && S.track.label) || (S.devices[S.devIndex] && S.devices[S.devIndex].label) || "默认";
+      lbl = lbl.replace(/\s*\([0-9a-f-]{20,}\)\s*$/i, "").replace(/^.*?,\s*/, "");
+      if (S.devices.length > 1) lbl += "（" + (S.devIndex + 1) + "/" + S.devices.length + "）";
+      $("camLabel").textContent = lbl.slice(0, 26);
+    }catch(e){}
+  }
+  async function flipCamera(){
+    if (!S.running) return;
+    try{
+      if (S.devices.length > 1){
+        S.devIndex = (S.devIndex + 1) % S.devices.length;
+        S.deviceId = S.devices[S.devIndex].deviceId;
+      } else {
+        S.deviceId = null;
+        S.facing = S.facing === "user" ? "environment" : "user";
+      }
+      await startCamera();
+      sendHello();
+    }catch(e){
+      S.deviceId = null;
+      try{ await startCamera(); }catch(e2){ fatal("切换摄像头失败", describeCameraError(e2)); }
+    }
+  }
+
+  /* ------------------------------------------------ 声音采集（仅录制期间发送） */
+  function setMicState(txt, cls){
+    var el = $("micLabel");
+    if (!el) return;
+    el.textContent = txt;
+    el.className = "micst" + (cls ? " " + cls : "");
+  }
+  async function setupMic(){
+    if (S.micStream && S.micOn) return true;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined"){
+      setMicState("浏览器不支持麦克风录音", "bad");
+      $("swMic").checked = false;
+      return false;
+    }
+    try{
+      var st = await navigator.mediaDevices.getUserMedia({
+        audio:{ echoCancellation:false, noiseSuppression:true, autoGainControl:true }, video:false
+      });
+      S.micStream = st; S.micOn = true;
+      $("swMic").checked = true;
+      setMicState("已开启", "ok");
+      if (S.recWanted) startAudioSend();
+      return true;
+    }catch(e){
+      S.micStream = null; S.micOn = false;
+      $("swMic").checked = false;
+      var n = (e && e.name) || "";
+      setMicState((n === "NotAllowedError" || n === "SecurityError") ? "未授权（需在浏览器允许麦克风）" : "麦克风不可用", "bad");
+      return false;
+    }
+  }
+  function teardownMic(){
+    stopAudioSend();
+    S.micOn = false;
+    if (S.micStream){
+      S.micStream.getTracks().forEach(function(t){ try{ t.stop(); }catch(e){} });
+    }
+    S.micStream = null;
+    setMicState("已关闭", "");
+  }
+  function pickRecMime(){
+    if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) return "";
+    var cands = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+    for (var i = 0; i < cands.length; i++){
+      try{ if (MediaRecorder.isTypeSupported(cands[i])) return cands[i]; }catch(e){}
+    }
+    return "";
+  }
+  function startAudioSend(){
+    if (!S.recWanted || !S.micOn || !S.micStream) return;
+    if (S.mr && S.mr.state !== "inactive") return;
+    var mime = pickRecMime();
+    var mr;
+    try{
+      mr = new MediaRecorder(S.micStream, mime ? { mimeType:mime, audioBitsPerSecond:64000 } : { audioBitsPerSecond:64000 });
+    }catch(e){
+      try{ mr = new MediaRecorder(S.micStream); }catch(e2){ setMicState("录音启动失败", "bad"); return; }
+    }
+    mr.ondataavailable = function(ev){
+      if (!ev.data || !ev.data.size) return;
+      ev.data.arrayBuffer().then(function(ab){
+        if (!S.wsReady || !S.ws || S.ws.readyState !== 1) return;
+        var u8 = new Uint8Array(ab), out = new Uint8Array(4 + u8.length);
+        out[0] = 0x50; out[1] = 0x43; out[2] = 0x41; out[3] = 0x31;   /* "PCA1"：音频分片标记 */
+        out.set(u8, 4);
+        try{ if (S.ws.bufferedAmount < 1048576) S.ws.send(out.buffer); }catch(e){}
+      }).catch(function(){});
+    };
+    try{
+      mr.start(250);
+      S.mr = mr;
+      setMicState("录制中·送声音", "ok");
+    }catch(e){ setMicState("录音启动失败", "bad"); }
+  }
+  function stopAudioSend(){
+    var mr = S.mr; S.mr = null;
+    if (mr){
+      try{ if (mr.state !== "inactive") mr.stop(); }catch(e){}
+    }
+    if (S.micOn) setMicState("已开启", "ok");
+  }
+
+  /* ------------------------------------------------ 采集与发送 */
+  function computeCanvas(){
+    var vw = S.video.videoWidth || 1280, vh = S.video.videoHeight || 720;
+    /* max_width 语义：画面「长边」的上限。竖屏 1080x1920 选「高清 1280」→ 720x1280（而不是 1080x1920） */
+    var scale = Math.min(1, S.settings.max_width / Math.max(vw, vh));
+    var even = function(n){ return Math.max(2, Math.round(n / 2) * 2); };
+    var cw = even(vw * scale), ch = even(vh * scale);
+    if (S.canvas.width !== cw) S.canvas.width = cw;
+    if (S.canvas.height !== ch) S.canvas.height = ch;
+  }
+  function renderFrame(){
+    var v = S.video;
+    if (!v.videoWidth) return false;
+    if (S.glOk) return glDraw();
+    var dcw = S.canvas.width, dch = S.canvas.height, ctx = S.ctx;
+    if (Number(S.settings.rotate) === 180){
+      ctx.save(); ctx.translate(dcw, dch); ctx.rotate(Math.PI);
+      ctx.drawImage(v, 0, 0, dcw, dch); ctx.restore();
+    } else {
+      ctx.drawImage(v, 0, 0, dcw, dch);
+    }
+    return true;
+  }
+  function captureAndSend(){
+    return new Promise(function(resolve){
+      var v = S.video;
+      if (!v.videoWidth){ resolve(); return; }
+      S.busy = true;
+      if (!renderFrame()){ S.dropped++; S.busy = false; resolve(); return; }
+      S.canvas.toBlob(function(blob){
+        if (!blob || !S.streaming || !S.wsReady || !S.ws || S.ws.bufferedAmount > 524288){
+          S.dropped++; S.busy = false; resolve(); return;
+        }
+        blob.arrayBuffer().then(function(buf){
+          try{
+            S.ws.send(buf);
+            S.statFrames++; S.statBytes += buf.byteLength;
+          }catch(e){ S.dropped++; }
+          S.busy = false; resolve();
+        }, function(){ S.dropped++; S.busy = false; resolve(); });
+      }, "image/jpeg", S.settings.quality);
+    });
+  }
+
+  /* ------------------------------------------------ H.264 硬编推流（WebCodecs）
+     解决「12 fps / 11 Mbps」：旧链路每帧 canvas.toBlob(JPEG 0.86) 约 100~120KB、手机编码 60~80ms；
+     改用硬件 H.264 编码后每帧仅几 KB~十几 KB，720×1280@30 目标码率约 2~3 Mbps。
+     条件：服务端 config.video_h264=true（PC 端有 ffmpeg 可解码）且浏览器支持 VideoEncoder；
+     任一不满足或硬编出错，都自动退回 JPEG 链路（画面不会断）。 */
+  var H264 = { checked: false, ok: false, codec: "" };
+  var START_CODE = new Uint8Array([0, 0, 0, 1]);
+
+  async function probeH264(){
+    if (H264.checked) return H264.ok;
+    H264.checked = true;
+    if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") return false;
+    var cands = ["avc1.640028", "avc1.4D0028", "avc1.42E028", "avc1.42E01F"];
+    var dims = [[720, 1280], [1280, 720], [1080, 1920]];
+    for (var i = 0; i < cands.length; i++){
+      for (var j = 0; j < dims.length; j++){
+        var base = { codec:cands[i], width:dims[j][0], height:dims[j][1], bitrate:2500000, framerate:30 };
+        var variants = [Object.assign({ latencyMode:"realtime", hardwareAcceleration:"prefer-hardware" }, base), base];
+        for (var k = 0; k < variants.length; k++){
+          try{
+            var r = await VideoEncoder.isConfigSupported(variants[k]);
+            if (r && r.supported){ H264.ok = true; H264.codec = cands[i]; return true; }
+          }catch(e){}
+        }
+      }
+    }
+    return false;
+  }
+  function stopEncoder(){
+    var e = S.enc; S.enc = null; S.codec = "jpeg";
+    if (e){ try{ e.close(); }catch(err){} }
+  }
+  function startEncoder(){
+    if (!H264.ok || S.encBroken || !S.cfg || !S.cfg.video_h264 || !S.canvas) return false;
+    stopEncoder();
+    var cw = S.canvas.width, ch = S.canvas.height;
+    if (!cw || !ch) return false;
+    var fps = clamp(S.settings.fps, 5, 60);
+    /* 码率按 像素数×帧率 估算：720×1280@30 → 约 2.3 Mbps（同画面 JPEG 链路约 11 Mbps） */
+    var bps = Math.round(Math.min(8000000, Math.max(1500000, cw * ch * fps * 0.085)));
+    var enc = null;
+    try{
+      enc = new VideoEncoder({
+        output: onEncoded,
+        error: function(e){
+          S.encErr = String((e && e.message) || e);
+          S.encBroken = true;          /* 硬编异常：本次会话退回 JPEG，避免反复失败卡死画面 */
+          stopEncoder(); updatePill();
+        }
+      });
+      enc.configure({ codec:H264.codec, width:cw, height:ch, bitrate:bps, framerate:fps, latencyMode:"realtime" });
+    }catch(e){
+      S.encBroken = true; S.encErr = String((e && e.message) || e);
+      try{ if (enc) enc.close(); }catch(e2){}
+      return false;
+    }
+    S.enc = enc; S.encW = cw; S.encH = ch; S.encFps = fps; S.encKey = true; S.encCount = 0;
+    S.spspps = null; S.nalLen = 4; S.codec = "h264";
+    return true;
+  }
+  /* 根据「服务端能力 × 浏览器能力 × 当前状态」决定用硬编还是 JPEG；分辨率/帧率变化时重建编码器 */
+  function syncCodec(){
+    var want = !!(H264.ok && S.cfg && S.cfg.video_h264 && S.streaming && S.running && !S.encBroken);
+    if (want){
+      if (!S.enc || S.enc.state !== "configured" || S.encW !== S.canvas.width || S.encH !== S.canvas.height
+          || S.encFps !== clamp(S.settings.fps, 5, 60)) startEncoder();
+    } else if (S.enc){ stopEncoder(); }
+    updatePill();
+  }
+  /* avcC（decoderConfig.description）→  Annex-B 的 SPS/PPS 前缀 */
+  function avcCToAnnexB(d){
+    try{
+      var p = 5, parts = [], n = d[p++] & 0x1f, i, len;
+      for (i = 0; i < n; i++){
+        len = (d[p] << 8) | d[p + 1]; p += 2;
+        parts.push(START_CODE, d.subarray(p, p + len)); p += len;
+      }
+      n = d[p++];
+      for (i = 0; i < n; i++){
+        len = (d[p] << 8) | d[p + 1]; p += 2;
+        parts.push(START_CODE, d.subarray(p, p + len)); p += len;
+      }
+      var total = 0;
+      for (i = 0; i < parts.length; i++) total += parts[i].length;
+      var out = new Uint8Array(total), off = 0;
+      for (i = 0; i < parts.length; i++){ out.set(parts[i], off); off += parts[i].length; }
+      return out;
+    }catch(e){ return null; }
+  }
+  /* WebCodecs 默认输出 AVCC（长度前缀 NAL）→ 转 Annex-B（00 00 00 01 起始码），PC 端 ffmpeg 按 Annex-B 解码 */
+  function avccChunkToAnnexB(buf, nl){
+    var parts = [], off = 0, n = buf.length, guard = 0, i;
+    while (off + nl <= n && guard++ < 512){
+      var len = 0;
+      for (i = 0; i < nl; i++) len = (len << 8) | buf[off + i];
+      off += nl;
+      if (len <= 0 || off + len > n) break;
+      parts.push(START_CODE, buf.subarray(off, off + len));
+      off += len;
+    }
+    var total = 0;
+    for (i = 0; i < parts.length; i++) total += parts[i].length;
+    var out = new Uint8Array(total), o = 0;
+    for (i = 0; i < parts.length; i++){ out.set(parts[i], o); o += parts[i].length; }
+    return out;
+  }
+  /* 二进制帧：b"PCV1" + 1 字节标志（bit0=关键帧）+ [SPS/PPS] + Annex-B 数据 */
+  function onEncoded(chunk, meta){
+    try{
+      if (meta && meta.decoderConfig && meta.decoderConfig.description){
+        var desc = new Uint8Array(meta.decoderConfig.description);
+        if (desc.length > 6){
+          S.nalLen = (desc[4] & 3) + 1;
+          var sp = avcCToAnnexB(desc);
+          if (sp && sp.length) S.spspps = sp;
+        }
+      }
+      if (!S.streaming || !S.wsReady || !S.ws || S.ws.readyState !== 1) return;
+      var key = chunk.type === "key";
+      var raw = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(raw);
+      var body = avccChunkToAnnexB(raw, S.nalLen || 4);
+      var pre = (key && S.spspps) ? S.spspps : null;
+      if (!body.length && !pre) return;
+      var total = 5 + (pre ? pre.length : 0) + body.length;
+      var out = new Uint8Array(total);
+      out[0] = 0x50; out[1] = 0x43; out[2] = 0x56; out[3] = 0x31;   /* "PCV1"：H.264 硬编分片标记 */
+      out[4] = key ? 1 : 0;
+      var off = 5;
+      if (pre){ out.set(pre, off); off += pre.length; }
+      out.set(body, off);
+      if (S.ws.bufferedAmount < 1048576){
+        S.ws.send(out.buffer);
+        S.statFrames++; S.statBytes += total;
+      } else S.dropped++;
+    }catch(e){ S.encErr = String((e && e.message) || e); }
+    finally{ try{ chunk.close(); }catch(e){} }
+  }
+  function encodeTick(){
+    var v = S.video;
+    if (!v.videoWidth || !S.enc || S.enc.state !== "configured") return;
+    if (S.canvas.width !== S.encW || S.canvas.height !== S.encH){ syncCodec(); return; }
+    if (S.enc.encodeQueueSize > 2){ S.dropped++; return; }     /* 编码队列积压：跳帧保实时 */
+    if (!renderFrame()){ S.dropped++; return; }
+    try{
+      var vf = new VideoFrame(S.canvas, { timestamp: Math.round(performance.now() * 1000) });
+      S.encCount++;
+      var key = S.encKey || (S.encCount % 60 === 1);           /* 约每 2 秒一个关键帧，便于秒开与恢复 */
+      S.enc.encode(vf, { keyFrame: key });
+      S.encKey = false;
+      vf.close();
+    }catch(e){
+      S.encErr = String((e && e.message) || e);
+      S.encBroken = true; stopEncoder(); updatePill();
+    }
+  }
+  function pump(){
+    if (S.pumpTimer) clearTimeout(S.pumpTimer);
+    var tick = async function(){
+      S.pumpTimer = null;
+      if (!S.running) return;
+      var t0 = performance.now();
+      if (S.streaming && S.wsReady && !S.busy && document.visibilityState === "visible"){
+        if (S.enc && S.enc.state === "configured"){
+          try{ encodeTick(); }catch(e){ S.dropped++; }
+        } else {
+          try{ await captureAndSend(); }catch(e){ S.busy = false; }
+        }
+      }
+      var wait = Math.max(0, 1000 / S.settings.fps - (performance.now() - t0));
+      S.pumpTimer = setTimeout(tick, wait);
+    };
+    tick();
+  }
+
+  /* ------------------------------------------------ 美颜面板 */
+  function openBeauty(open){
+    document.body.classList.toggle("beauty-open", !!open);
+    $("bpanel").classList.toggle("show", !!open);
+    if (open) syncBeautyUI();
+  }
+  /* 设置面板收起/展开（状态记在本地，刷新后保持）；点击画面也可切换 */
+  function setSheetMin(min){
+    document.body.classList.toggle("sheet-min", !!min);
+    try{ localStorage.setItem("phonecam.sheetMin", min ? "1" : "0"); }catch(e){}
+  }
+  function toggleOverlay(){
+    if ($("bpanel").classList.contains("show")){ openBeauty(false); return; }
+    setSheetMin(!document.body.classList.contains("sheet-min"));
+  }
+  function bindBeautyUI(){
+    $("btnBeauty").addEventListener("click", function(){ openBeauty(!$("bpanel").classList.contains("show")); });
+    $("btnBeautyDone").addEventListener("click", function(){ openBeauty(false); });
+    $("swBeauty").addEventListener("change", function(){ pushBeauty({ on: this.checked }); });
+    $("bpTabs").addEventListener("click", function(e){
+      var b = e.target.closest("button"); if (!b) return;
+      Array.prototype.forEach.call(this.children, function(x){ x.classList.toggle("on", x === b); });
+      Array.prototype.forEach.call(document.querySelectorAll(".bp-page"), function(p){
+        p.classList.toggle("hide", p.dataset.page !== b.dataset.tab);
+      });
+    });
+    $("presetChips").addEventListener("click", function(e){
+      var b = e.target.closest("button"); if (!b) return;
+      pushPreset(b.dataset.preset);
+    });
+    $("filterChips").addEventListener("click", function(e){
+      var b = e.target.closest("button"); if (!b) return;
+      var f = b.dataset.filter, cur = S.settings.beauty;
+      var patch = { filter: f };
+      if (f !== "none" && Number(cur.filter_strength) === 0) patch.filter_strength = 45;
+      pushBeauty(patch);
+    });
+    $("bpBody").addEventListener("input", function(e){
+      var r = e.target; if (!r || r.type !== "range" || !r.dataset.k) return;
+      var k = r.dataset.k, v = Number(r.value), b = S.settings.beauty;
+      S.dragKey = k;
+      b[k] = v; b.preset = "custom";
+      var out = document.querySelector('#bpBody b[data-out="' + k + '"]');
+      if (out) out.textContent = v;
+      $("beautyLabel").textContent = "自定义";
+      Array.prototype.forEach.call($("presetChips").children, function(c){ c.classList.remove("on"); });
+    });
+    $("bpBody").addEventListener("change", function(e){
+      var r = e.target; if (!r || r.type !== "range" || !r.dataset.k) return;
+      S.dragKey = null;
+      var patch = {}; patch[r.dataset.k] = Number(r.value);
+      pushSetting({ beauty: patch });
+    });
+  }
+
+  /* ------------------------------------------------ 定时：统计 / 心跳 */
+  setInterval(function(){
+    var now = performance.now();
+    var dt = (now - S.lastStatAt) / 1000;
+    if (dt < 0.9) return;
+    S.fps = Math.round(S.statFrames / dt);
+    S.kbps = Math.round(S.statBytes * 8 / dt / 1000);
+    S.statFrames = 0; S.statBytes = 0; S.lastStatAt = now;
+    updateStatsUI(); updatePill();
+    if (S.wsReady){
+      sendJson({ type:"stats", fps:S.fps, kbps:S.kbps, drop:S.dropped, w:S.canvas.width, h:S.canvas.height, device:(S.track && S.track.label) || "" });
+    }
+  }, 400);
+  setInterval(function(){ if (S.wsReady) sendJson({ type:"hb" }); }, 1500);
+
+  /* ------------------------------------------------ 事件绑定 */
+  function bindUI(){
+    $("btnStream").addEventListener("click", function(){
+      if (!S.running) return;
+      S.streaming = !S.streaming;
+      S.statFrames = 0; S.statBytes = 0; S.lastStatAt = performance.now();
+      updateStreamBtn(); syncCodec();
+      if (S.streaming) sendHello();
+    });
+    $("btnFlip").addEventListener("click", flipCamera);
+    $("segRes").addEventListener("click", function(e){
+      var b = e.target.closest("button"); if (!b) return;
+      pushSetting({ max_width:Number(b.dataset.v) });
+    });
+    $("segFps").addEventListener("click", function(e){
+      var b = e.target.closest("button"); if (!b) return;
+      pushSetting({ fps:Number(b.dataset.v) });
+    });
+    $("rngQ").addEventListener("input", function(){ $("qVal").textContent = Number(this.value).toFixed(2); });
+    $("rngQ").addEventListener("change", function(){ pushSetting({ quality:Number(this.value) }); });
+    $("swMirror").addEventListener("change", function(){ pushSetting({ mirror:this.checked }); });
+    $("swRotate").addEventListener("change", function(){ pushSetting({ rotate: this.checked ? 180 : 0 }); });
+    $("swMic").addEventListener("change", function(){
+      var on = this.checked;
+      try{ localStorage.setItem("phonecam.mic", on ? "1" : "0"); }catch(e){}
+      if (on){ setupMic(); } else { teardownMic(); }
+    });
+    $("btnSheetMin").addEventListener("click", function(){ setSheetMin(true); });
+    $("btnSheetOpen").addEventListener("click", function(){ setSheetMin(false); });
+    S.view.addEventListener("click", toggleOverlay);
+    S.video.addEventListener("click", toggleOverlay);
+    $("btnRetry").addEventListener("click", function(){ $("fatal").classList.remove("show"); boot(); });
+    document.addEventListener("visibilitychange", function(){
+      if (document.visibilityState === "visible" && S.running) keepAwake();
+    });
+  }
+
+  /* ------------------------------------------------ 屏幕常亮 */
+  async function keepAwake(){
+    if (!("wakeLock" in navigator)) return;
+    try{
+      if (S.wakeLock && !S.wakeLock.released) return;
+      S.wakeLock = await navigator.wakeLock.request("screen");
+    }catch(e){}
+  }
+
+  /* ------------------------------------------------ 启动 */
+  async function boot(){
+    if (!window.isSecureContext){
+      fatal("需要 HTTPS 安全连接", "当前页面不是安全上下文，浏览器禁止网页调用摄像头。请使用 https:// 开头的地址访问（首次会提示证书不受信任：点「高级」→「继续前往」）。");
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+      fatal("浏览器不支持摄像头采集", "请使用较新版本的 Chrome / Edge / Safari / 微信内置浏览器打开本页面。");
+      return;
+    }
+    if (!S.wsReady && !S.ws) connect();
+    try{
+      await startCamera();
+    }catch(e){
+      fatal("无法打开摄像头", describeCameraError(e));
+      return;
+    }
+    S.running = true; S.streaming = true;
+    S.video.onloadedmetadata = function(){ computeCanvas(); syncCodec(); };
+    sendHello(); updateStreamBtn(); syncControls(); updateStatsUI(); updatePill();
+    probeH264().then(function(){ syncCodec(); });
+    pump(); keepAwake(); syncCodec();
+    var micPref = true;
+    try{ micPref = localStorage.getItem("phonecam.mic") !== "0"; }catch(e){}
+    if (micPref){ setupMic(); }
+    else { $("swMic").checked = false; setMicState("已关闭", ""); }
+  }
+
+  bindUI();
+  bindBeautyUI();
+  try{ $("srvAddr").textContent = location.host; }catch(e){}
+  try{ if (localStorage.getItem("phonecam.sheetMin") === "1") document.body.classList.add("sheet-min"); }catch(e){}
+  try{ if (localStorage.getItem("phonecam.mic") === "0") $("swMic").checked = false; }catch(e){}
+  syncBeautyUI();
+  boot();
+})();
+</script>
+</body>
+</html>
