@@ -81,10 +81,12 @@ class VirtualCamManager:
         self.backend = ""
         self.error = ""
         self.frames_sent = 0
+        self.raw_frames = 0        # 走 H.264 直通帧（零图像处理）发送的帧数
         self._cam = None
         self._mode = None          # 当前已打开设备对应的模式
         self._size = None
         self._last_seq = 0
+        self._last_raw_seq = 0
         self._next_retry = 0.0
         self._probe_lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name="vcam", daemon=True)
@@ -210,6 +212,18 @@ class VirtualCamManager:
         self._cam.send(arr)
         self.frames_sent += 1
 
+    def _push_raw(self, raw: bytes, size):
+        """直通帧：ffmpeg 已按目标尺寸缩放/补边/镜像成 RGB24，这里只包一层零拷贝视图直接发送。"""
+        import numpy as np
+
+        w, h = size
+        if len(raw) != w * h * 3:
+            raise ValueError("直通帧长度不符：%d != %d" % (len(raw), w * h * 3))
+        arr = np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 3)
+        self._cam.send(arr)
+        self.frames_sent += 1
+        self.raw_frames += 1
+
     def _run(self):
         """工作线程状态机：
         - 关闭态：若设备还开着则释放，然后等待；
@@ -257,8 +271,8 @@ class VirtualCamManager:
                             break  # 去打开（即使暂无新帧）
                         hub.cond.wait(0.2)
                         continue
-                    if hub.jpeg_seq != self._last_seq:
-                        break  # 有新帧可推
+                    if hub.jpeg_seq != self._last_seq or hub.raw_seq != self._last_raw_seq:
+                        break  # 有新帧（JPEG 或 H.264 直通帧）可推
                     hub.cond.wait(0.5)
                 enabled = self.enabled
                 mode = hub.settings.get("vcam_mode") or DEFAULT_MODE
@@ -266,6 +280,9 @@ class VirtualCamManager:
                 have_new = hub.jpeg_seq != self._last_seq
                 seq = hub.jpeg_seq
                 jpeg = hub.jpeg
+                raw = hub.raw
+                raw_seq = hub.raw_seq
+                raw_w, raw_h = hub.raw_w, hub.raw_h
                 mirror = bool(hub.settings.get("mirror"))
             if not enabled:
                 self._close_cam()
@@ -282,6 +299,19 @@ class VirtualCamManager:
                     with hub.cond:
                         hub.cond.wait(0.3)
                     continue
+            raw_ok = (raw is not None and raw_seq != self._last_raw_seq and (raw_w, raw_h) == tuple(size))
+            if raw_ok:
+                # 优先直通帧：省掉 PIL 解 JPEG 与缩放（1080×1920 下每帧约 43ms）
+                self._last_raw_seq = raw_seq
+                self._last_seq = seq
+                try:
+                    self._push_raw(raw, size)
+                except Exception as e:
+                    self.error = "推送到虚拟摄像头失败（直通帧）：%s" % e
+                    self._last_raw_seq = 0
+                    self._close_cam()
+                    self._next_retry = time.time() + 3.0
+                continue
             if not have_new or jpeg is None:
                 continue
             self._last_seq = seq
@@ -311,5 +341,6 @@ class VirtualCamManager:
             "modes": {k: list(v) for k, v in MODES.items()},
             "fps": CAM_FPS,
             "frames_sent": self.frames_sent,
+            "raw_frames": self.raw_frames,
             "error": self.error,
         }

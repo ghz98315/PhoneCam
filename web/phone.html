@@ -1192,7 +1192,13 @@ void main(){ gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }
         if (S.enc && S.enc.state === "configured"){
           try{ encodeTick(); }catch(e){ S.dropped++; }
         } else {
-          try{ await captureAndSend(); }catch(e){ S.busy = false; }
+          /* 编码器可能被系统回收（切后台/锁屏后 state 变 closed）：同步一次让 syncCodec 重建，避免永久退回 JPEG */
+          if (H264.ok && !S.encBroken) syncCodec();
+          if (S.enc && S.enc.state === "configured"){
+            try{ encodeTick(); }catch(e){ S.dropped++; }
+          } else {
+            try{ await captureAndSend(); }catch(e){ S.busy = false; }
+          }
         }
       }
       var wait = Math.max(0, 1000 / S.settings.fps - (performance.now() - t0));
@@ -1304,7 +1310,10 @@ void main(){ gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }
     S.video.addEventListener("click", toggleOverlay);
     $("btnRetry").addEventListener("click", function(){ $("fatal").classList.remove("show"); boot(); });
     document.addEventListener("visibilitychange", function(){
-      if (document.visibilityState === "visible" && S.running) keepAwake();
+      if (document.visibilityState === "visible" && S.running){
+        keepAwake();
+        syncCodec();   /* 切回前台：若硬编器已失效则重建，尽量保持 H.264 而不是退回 JPEG */
+      }
     });
   }
 

@@ -47,6 +47,126 @@ def available():
     return bool(ffmpeg_path())
 
 
+class RawFeed:
+    """直通解码器（第二条 ffmpeg 管线）：H.264 → 目标尺寸 RGB24 原始帧，供虚拟摄像头直接发送。
+
+    动机：vcam 原来拿到每帧 JPEG 要做 PIL 解码（720×1280 实测 ~14.5ms）+ 放大到输出尺寸
+    （720×1280→1080×1920 bilinear 实测 ~28.8ms），30fps 时仅这两步就吃掉大半个 CPU 核。
+    改由 ffmpeg swscale 一次性完成缩放/补边/镜像（实测 720×1280→1080×1920 约 9ms/帧，含解码），
+    Python 端只做 np.frombuffer 零拷贝视图 → 直接写虚拟摄像头，省掉 JPEG 编解码往返与 PIL 缩放。
+    """
+
+    def __init__(self, hub, session, size, mirror):
+        self.hub = hub
+        self.session = session
+        self.w, self.h = int(size[0]), int(size[1])
+        self.mirror = bool(mirror)
+        self.frames = 0
+        self.error = ""
+        self._proc = None
+        self._alive = False
+        self._stop = False
+        self._wlock = threading.Lock()
+        self._thread = None
+        self._frame_bytes = self.w * self.h * 3
+
+    def start(self):
+        ff = ffmpeg_path()
+        if not ff:
+            self.error = "未找到 ffmpeg"
+            return False
+        vf = ("hflip," if self.mirror else "") + (
+            "scale=%d:%d:force_original_aspect_ratio=decrease:flags=bilinear,"
+            "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black" % (self.w, self.h, self.w, self.h)
+        )
+        cmd = [
+            ff, "-hide_banner", "-loglevel", "error",
+            "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0",
+            "-f", "h264", "-i", "pipe:0", "-an", "-vf", vf,
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-threads", "2", "pipe:1",
+        ]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        try:
+            self._proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=flags, bufsize=0,
+            )
+        except Exception as e:
+            self.error = "启动直通解码器失败：%s" % e
+            return False
+        self._alive = True
+        self._thread = threading.Thread(target=self._read_loop, name="h264raw", daemon=True)
+        self._thread.start()
+        return True
+
+    @property
+    def alive(self):
+        p = self._proc
+        return bool(self._alive and p is not None and p.poll() is None)
+
+    def feed(self, data):
+        p = self._proc
+        if p is None or p.poll() is not None or not data:
+            return False
+        try:
+            with self._wlock:
+                p.stdin.write(data)
+                p.stdin.flush()
+        except Exception as e:
+            self.error = "写入直通解码器失败：%s" % e
+            return False
+        return True
+
+    def close(self):
+        self._stop = True
+        self._alive = False
+        p = self._proc
+        if p is None:
+            return
+        try:
+            if p.stdin:
+                p.stdin.close()
+        except Exception:
+            pass
+        try:
+            p.wait(timeout=1.0)
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        self._proc = None
+
+    def _read_loop(self):
+        p = self._proc
+        if p is None:
+            return
+        need = self._frame_bytes
+        # 预分配整帧缓冲 + readinto：Windows 管道 read() 每次只返回已到达的零碎字节（实测 60 帧上万次），
+        # 逐次 extend 大 bytearray 会反复扩容拷贝，单帧 CPU 从 ~1ms 涨到 20ms+
+        buf = bytearray(need)
+        mv = memoryview(buf)
+        got = 0
+        out = p.stdout
+        try:
+            while not self._stop:
+                n = out.readinto(mv[got:])
+                if not n:
+                    break
+                got += n
+                if got >= need:
+                    self.frames += 1
+                    try:
+                        self.hub.publish_raw(bytes(buf), self.w, self.h, self.session)
+                    except Exception:
+                        pass
+                    got = 0
+        except Exception as e:
+            self.error = "读取直通帧失败：%s" % e
+        finally:
+            self._alive = False
+
+
 class H264Ingest:
     """一条手机会话对应的 H.264 → JPEG 解码管线（ffmpeg 子进程 + 读帧线程）。"""
 
@@ -69,6 +189,10 @@ class H264Ingest:
         self._fed_chunks = 0
         self._fed_bytes = 0
         self._out_bytes = 0
+        # 虚拟摄像头直通管线（可选）：None 表示不需要；(w,h,mirror) 为当前目标规格
+        self._raw = None
+        self._raw_key = None
+        self._last_key = None      # 最近一个关键帧分片（含 SPS/PPS）：新建直通解码器时先喂它，马上能出帧
 
     # ------------------------------------------------------------ 生命周期
     def start(self):
@@ -123,12 +247,21 @@ class H264Ingest:
         self.last_feed = time.time()
         self._fed_chunks += 1
         self._fed_bytes += len(data)
+        if key:
+            self._last_key = data
+        rf = self._raw
+        if rf is not None:
+            rf.feed(data)
         if self._dbg and self._fed_chunks % 30 == 0:
             log("H.264 dbg: fed chunks=%d bytes=%d key=%d | out bytes=%d frames=%d errs=%d"
                 % (self._fed_chunks, self._fed_bytes, self.keyframes, self._out_bytes, self.frames, len(self.err_lines)))
         return True
 
     def close(self):
+        old, self._raw = self._raw, None
+        self._raw_key = None
+        if old is not None:
+            old.close()
         self._stop = True
         self._alive = False
         p = self._proc
@@ -147,6 +280,37 @@ class H264Ingest:
             except Exception:
                 pass
         self._proc = None
+
+    # ------------------------------------------------------------ 虚拟摄像头直通
+    def raw_target(self):
+        return self._raw_key
+
+    def set_raw_target(self, tgt):
+        """设置直通目标 (w, h, mirror) 或 None（关闭）。规格变化时重启直通解码器，并用最近关键帧预热。"""
+        if tgt == self._raw_key:
+            return
+        old, self._raw = self._raw, None
+        self._raw_key = tgt
+        if old is not None:
+            old.close()
+        if tgt is None:
+            return
+        rf = RawFeed(self.hub, self.session, (tgt[0], tgt[1]), tgt[2])
+        if rf.start():
+            self._raw = rf
+            if self._last_key:
+                rf.feed(self._last_key)
+        else:
+            self._raw_key = None
+            log("H.264 直通解码器启动失败：%s（虚拟摄像头回退 JPEG 路径）" % rf.error)
+
+    def raw_stats(self):
+        rf = self._raw
+        return {
+            "target": list(self._raw_key) if self._raw_key else None,
+            "frames": rf.frames if rf is not None else 0,
+            "error": rf.error if rf is not None else "",
+        }
 
     # ------------------------------------------------------------ 错误输出（必须持续排空，否则 ffmpeg 写满 stderr 管道会卡死）
     def _err_loop(self):

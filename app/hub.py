@@ -188,6 +188,12 @@ class Hub:
         # H.264 硬编接入：PC 端要有 ffmpeg 才能解码手机 H.264（没有则手机自动走 JPEG）
         self.h264_ok = h264in.available()
         self.h264_ingest = None
+        # H.264 直通原始帧（RGB24，已按虚拟摄像头目标尺寸缩放/补边/镜像）：vcam 直接发送，不再经过 JPEG
+        self.raw = None
+        self.raw_seq = 0
+        self.raw_w = 0
+        self.raw_h = 0
+        self.raw_ts = 0.0
 
     # ---------------------------------------------------------------- 生命周期
     def start(self):
@@ -239,6 +245,34 @@ class Hub:
         session.frames += 1
         for q in subs:
             self._offer(q, jpeg)
+
+    def publish_raw(self, data: bytes, w: int, h: int, session: PhoneSession):
+        """H.264 直通帧（RGB24，虚拟摄像头目标尺寸）：只留给 vcam 直接发送，不参与 JPEG 统计/订阅。"""
+        if not data:
+            return
+        now = time.time()
+        with self.cond:
+            self.raw = data
+            self.raw_w = w
+            self.raw_h = h
+            self.raw_ts = now
+            self.raw_seq += 1
+            self.cond.notify_all()
+        session.last_seen = now
+
+    def _raw_target(self):
+        """虚拟摄像头当前需要的直通帧规格 (w, h, mirror)；未开启/不可用时返回 None。"""
+        v = self.vcam
+        if not v.enabled or not v.available:
+            return None
+        w, h = VCAM_MODES.get(self.settings.get("vcam_mode") or "landscape") or VCAM_MODES["landscape"]
+        return (w, h, bool(self.settings.get("mirror")))
+
+    def _sync_raw(self, ing):
+        """直通目标随虚拟摄像头开关 / 尺寸 / 镜像变化时重启直通解码器（规格没变时是空操作）。"""
+        tgt = self._raw_target()
+        if tgt != ing.raw_target():
+            ing.set_raw_target(tgt)
 
     @staticmethod
     def _offer(q: queue.Queue, jpeg: bytes):
@@ -344,6 +378,12 @@ class Hub:
         if sess is not None and ing.session is not sess:
             return
         self.h264_ingest = None
+        with self.cond:
+            self.raw = None
+            self.raw_w = 0
+            self.raw_h = 0
+            self.raw_seq += 1        # 唤醒 vcam：直通帧已清空，回落 JPEG 路径
+            self.cond.notify_all()
         try:
             ing.close()
         except Exception:
@@ -368,6 +408,7 @@ class Hub:
                 return
             self.h264_ingest = ing
             log("手机 H.264 硬编推流已接入（PC 端 ffmpeg 解码 → JPEG 管线）")
+        self._sync_raw(ing)
         if not ing.feed(key, data):
             self._close_h264(sess)
             return

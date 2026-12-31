@@ -548,6 +548,14 @@ def main():
                 check("H.264 解码出的帧可正常快照（合法 JPEG 720×1280）",
                       code == 200 and snap[:2] == b"\xff\xd8" and jpeg_size(snap) == (720, 1280),
                       "%s %s" % (code, jpeg_size(snap)))
+                vc = status()["vcam"]
+                if vc.get("available"):
+                    r0 = vc.get("raw_frames") or 0
+                    okr = wait_for(lambda: (status()["vcam"].get("raw_frames") or 0) > r0 + 2, timeout=8)
+                    vc2 = status()["vcam"]
+                    check("H.264 直通帧接入虚拟摄像头：raw_frames 递增（ffmpeg 直接输出 RGB，去掉 PIL 解码+缩放）",
+                          okr, "raw_frames=%s(前 %s) frames_sent=%s err=%s"
+                          % (vc2.get("raw_frames"), r0, vc2.get("frames_sent"), vc2.get("error")))
             except Exception as e:
                 check("H.264 硬编推流接入完成", False, str(e)[:80])
             finally:
