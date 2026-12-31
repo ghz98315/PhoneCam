@@ -74,3 +74,17 @@
 - 本机已静默升级至 `D:\Program Files (x86)\PhoneCam`（注册表确认 2.8.0），`data\` 设置保留。
 - 手机端：HarmonyOS 用户建议改用 HAP 原生模式（画面更稳、支持原生麦克风录音）；PWA 模式仍可用。
 - 遗留事项：测试期间曾在真实"下载"文件夹误录 `rec_20270101_001433.mp4`（1.1MB，可删）；手机屏幕超时曾被改为 10 分钟（可按需还原）。
+
+---
+
+## 2.8.0 后续修订（2027-01-01，commit cd2c7ea / 92d5cae / 2bd3a45）
+
+发版后真机使用中发现并修复的问题，已同步进桌面安装包、手机 HAP 与 Release v2.8.0 资产：
+
+1. **原生模式后置优先**：原逻辑仅选第一个内置相机，nova 上会开到前摄；改为 `CAMERA_POSITION_BACK` 优先。
+2. **原生模式前后摄翻转**：页面新增「翻转到前置/后置摄像头」按钮；切换时只重建相机管线、保活 WebSocket，引入 `loopGen` 代数守卫避免新旧收帧循环并发。
+3. **三端翻转入口**：手机网页设置面板的「镜头」行改为可点击切换（并中文化显示「前置/后置」，默认改后置）；电脑控制台「画面设置」新增「翻转摄像头」按钮，通过 `switch_camera` action 下发。
+4. **版本与署名**：手机 HAP 主页显示「HAP v2.8.0 · 开发 Engine Dad」，PC 控制台页脚显示「PhoneCam PC v2.8.0 · 开发 Engine Dad」；`app.json5` versionName 2.8.0 / versionCode 2008002 / vendor Engine Dad。
+5. **文档**：新增本变更说明与 `docs/MANUAL-TEST-PLAN-2.8.0.md` 人工实操测试方案。
+
+最终资产 SHA256：`PhoneCam.exe` b465f2de…、`PhoneCamSetup.exe` 36df25f9…。
