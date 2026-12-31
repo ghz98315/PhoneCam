@@ -189,10 +189,14 @@ class H264Ingest:
         self._fed_chunks = 0
         self._fed_bytes = 0
         self._out_bytes = 0
+        # 调试：PHONECAM_H264_DUMP=<目录> 时把收到的前 40 个分片原样落盘，便于分析手机端码流格式
+        self._dump_dir = os.environ.get("PHONECAM_H264_DUMP") or None
+        self._dump_n = 0
         # 虚拟摄像头直通管线（可选）：None 表示不需要；(w,h,mirror) 为当前目标规格
         self._raw = None
         self._raw_key = None
         self._last_key = None      # 最近一个关键帧分片（含 SPS/PPS）：新建直通解码器时先喂它，马上能出帧
+        self._synced = False       # 是否已收到首个关键帧（此前的中途残帧不喂解码器，否则 ffmpeg 会永久卡住）
 
     # ------------------------------------------------------------ 生命周期
     def start(self):
@@ -231,10 +235,19 @@ class H264Ingest:
         return bool(self._alive and p is not None and p.poll() is None)
 
     def feed(self, key, data):
-        """写入一片 Annex-B 数据（手机端回调线程直接调用，需足够快，不做重活）。"""
+        """写入一片 Annex-B 数据（手机端回调线程直接调用，需足够快，不做重活）。
+
+        同步门控：手机中途重连（WS 断开重连）时首个分片往往是 P 帧残帧，这种流直接喂给
+        `ffmpeg -f h264 -probesize 32` 会让解复用器卡在「non-existing PPS」状态、后续关键帧也解不出来
+        （实测 40 帧只出 2 帧，永久停摆）。所以未同步前的非关键帧一律丢弃，等到带 SPS/PPS 的关键帧才开始写。
+        """
         p = self._proc
         if p is None or p.poll() is not None or not data:
             return False
+        if not self._synced:
+            if not key:
+                return True            # 丢弃中途残帧（返回 True：分片已正常收到，不算管线故障）
+            self._synced = True
         if key:
             self.keyframes += 1
         try:
@@ -247,14 +260,24 @@ class H264Ingest:
         self.last_feed = time.time()
         self._fed_chunks += 1
         self._fed_bytes += len(data)
+        if self._dump_dir and self._dump_n < 200:
+            try:
+                os.makedirs(self._dump_dir, exist_ok=True)
+                nm = os.path.join(self._dump_dir, "%03d_%s.bin" % (self._dump_n, "K" if key else "P"))
+                with open(nm, "wb") as f:
+                    f.write(data)
+                self._dump_n += 1
+            except Exception:
+                pass
         if key:
             self._last_key = data
         rf = self._raw
         if rf is not None:
             rf.feed(data)
         if self._dbg and self._fed_chunks % 30 == 0:
-            log("H.264 dbg: fed chunks=%d bytes=%d key=%d | out bytes=%d frames=%d errs=%d"
-                % (self._fed_chunks, self._fed_bytes, self.keyframes, self._out_bytes, self.frames, len(self.err_lines)))
+            log("H.264 dbg: fed chunks=%d bytes=%d key=%d | out bytes=%d frames=%d errs=%d last=%s"
+                % (self._fed_chunks, self._fed_bytes, self.keyframes, self._out_bytes, self.frames,
+                   len(self.err_lines), (self.err_lines[-1][:120] if self.err_lines else "")))
         return True
 
     def close(self):

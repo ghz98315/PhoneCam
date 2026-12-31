@@ -45,15 +45,19 @@ class _ClientWS:
         self.buf = bytearray(initial)
         self.lock = threading.Lock()
         self.closed = False
+        # 读线程 recv() 会把 socket 超时设成毫秒级（轮询用），若不与 sendall 互斥，
+        # 发送大 JPEG / 音频分片时会随机撞上 1ms 超时抛 socket.timeout 把手机线程打死。
+        self._io_lock = threading.RLock()
 
     def _read(self, n: int, deadline: float):
         while len(self.buf) < n:
             remain = deadline - time.time()
             if remain <= 0:
                 return None
-            self.sock.settimeout(max(0.001, remain))
             try:
-                chunk = self.sock.recv(262144)
+                with self._io_lock:
+                    self.sock.settimeout(max(0.001, remain))
+                    chunk = self.sock.recv(262144)
             except (socket.timeout, ssl.SSLWantReadError):
                 return None
             except OSError:
@@ -107,10 +111,13 @@ class _ClientWS:
             head.append(0x80 | 127)
             head += struct.pack(">Q", n)
         mask = os.urandom(4)
+        frame = bytes(head) + mask + _mask_payload(payload, mask)
         with self.lock:
             if self.closed:
                 raise OSError("连接已关闭")
-            self.sock.sendall(bytes(head) + mask + _mask_payload(payload, mask))
+            with self._io_lock:
+                self.sock.settimeout(15.0)
+                self.sock.sendall(frame)
 
     def send_json(self, obj):
         self.send(0x1, json.dumps(obj, ensure_ascii=False).encode("utf-8"))

@@ -4,7 +4,9 @@
 
 一套「手机当电脑摄像头」的完整软件：手机浏览器采集摄像头画面 → **手机端 WebGL 实时人像美颜** → 局域网 WebSocket 推流 → 电脑端输出到系统虚拟摄像头（OBS Virtual Camera，支持**横屏 1280×720 / 竖屏 720×1280 / 竖屏超清 1080×1920**），会议/直播软件（腾讯会议、视频号直播伴侣、抖音直播伴侣、OBS 等）里直接选它即可。**手机端免装 App**，画面不经过任何云端服务器。电脑端提供安装包 `dist\PhoneCamSetup.exe`（装完即得桌面应用窗口与开始菜单入口），也可直接双击绿色版 `dist\PhoneCam.exe` 或运行 `python run.py`。
 
-> 当前版本 **2.6.0**（2026-12-31）：**H.264 直通虚拟摄像头（性能）**。2.4.0 的 H.264 接入后，电脑端每帧要走「ffmpeg 解 H.264 → 编 MJPEG → vcam 用 PIL 解 JPEG 再放大到 1080×1920 → 写虚拟摄像头」，其中 PIL 解 JPEG + 放大在竖屏超清下单帧就要 ~43ms，30fps 时吃满大半个核。2.6.0 给虚拟摄像头加了一条直通管线：第二条 ffmpeg 把 H.264 直接解成「输出尺寸 + 补边 + 镜像」的 RGB24，vcam 只做 `np.frombuffer` 零拷贝发送；原 MJPEG 管线保留给录制/控制台预览/`/live`/快照，行为不变。基准（`tools/bench_pipeline.py`，720×1280@30 样本）：**1080×1920 输出 19.6→75.2 fps 吞吐、Python CPU 49.7→9.7 ms/帧；720×1280 输出 71.1→177.6 fps、12.8→2.8 ms/帧**。同时修手机页：切前后台后 WebCodecs 编码器被系统回收会永久退回 JPEG，现在 `visibilitychange` 回前台与 `pump()` 每轮会 `syncCodec()` 重建硬编器。详见 2.11。
+> 当前版本 **2.7.0**（2026-12-31）：**录制 H.264 直存不转码 + 直通在线不回落 JPEG + 断线重连同步修复**。① 手机走 H.264 推流时，录制直接用 `-c:v copy` 把手机码流原样封装进 MP4（不再每帧解成 JPEG 再 libx264 转码）：基准 `tools/bench_record.py`（720×1280@30）录制增量 CPU 从 12.44 ms/帧 降到 0.11 ms/帧（约 118×）、成片 9.12 MB → 2.58 MB（−72%）；JPEG 链路自动沿用原转码路径。② 虚拟摄像头直通在线时（1 秒内有直通帧）JPEG 帧一律跳过：此前每来一帧 JPEG 就多做一次 PIL 解码+放大（1080×1920 约 40 ms），把直通读帧线程饿住、CPU 反而翻倍；修复后 `jpeg_frames` 静止、`raw_frames` 跟住手机帧率（`tests/vcam_unit.py` 四段无驱动单测全过）。③ 手机断线重连后 H.264 解码永久停摆：根因是重连首片为 P 帧残帧，`-probesize 32` 的 ffmpeg 解复用卡死（`non-existing PPS 0 referenced`）；PC 端加关键帧同步门控（首个关键帧前丢弃残帧）+ 手机 `ws.onopen` 强制下一帧关键帧（真机实测重连 330 分片 0 帧 → 恢复 22–32 fps）。详见 2.12。
+>
+> 2.6.0（2026-12-31）：**H.264 直通虚拟摄像头（性能）**。2.4.0 的 H.264 接入后，电脑端每帧要走「ffmpeg 解 H.264 → 编 MJPEG → vcam 用 PIL 解 JPEG 再放大到 1080×1920 → 写虚拟摄像头」，其中 PIL 解 JPEG + 放大在竖屏超清下单帧就要 ~43ms，30fps 时吃满大半个核。2.6.0 给虚拟摄像头加了一条直通管线：第二条 ffmpeg 把 H.264 直接解成「输出尺寸 + 补边 + 镜像」的 RGB24，vcam 只做 `np.frombuffer` 零拷贝发送；原 MJPEG 管线保留给录制/控制台预览/`/live`/快照，行为不变。基准（`tools/bench_pipeline.py`，720×1280@30 样本）：**1080×1920 输出 19.6→75.2 fps 吞吐、Python CPU 49.7→9.7 ms/帧；720×1280 输出 71.1→177.6 fps、12.8→2.8 ms/帧**。同时修手机页：切前后台后 WebCodecs 编码器被系统回收会永久退回 JPEG，现在 `visibilitychange` 回前台与 `pump()` 每轮会 `syncCodec()` 重建硬编器。详见 2.11。
 >
 > 2.5.1（2026-12-31）：**修复虚拟摄像头被占用后无法自动恢复** —— 占用的确是 OBS 的「虚拟摄像机」独占驱动；但 2.5.0 存在缺陷：vcam 工作线程在 `enabled=False 且 available=False` 时会卡在内层等待循环，外层「每 3 秒重探」永远执行不到，所以即使 OBS 停止虚拟摄像机，控制台仍一直显示「被占用」、开关也一直灰着。现在占用解除后 3 秒内自动恢复可用，开关恢复可点（实测 2.94 s）。同时：① 占用提示改成两步直白说明（① 去 OBS 底部「控件」点「停止虚拟摄像机」，OBS 不用关 / ② 只想在 OBS 里用画面就加「浏览器源」填 `http://127.0.0.1:8765/live`）；② 控制台虚拟摄像头卡片在驱动不可用时显示**「重新检测」**按钮（`POST /api/control {"action":"vcam_reprobe"}`），点一下立即重探、不用等 3 秒；③ 打开虚拟摄像头开关立即生效（不再等重试周期）。
 >
@@ -129,6 +131,7 @@ python tools\fake_phone.py --url wss://127.0.0.1:8765 --fps 20 --width 1280 --he
 
 - **开箱即用**：手机页首次打开时会在摄像头授权后再申请一次**麦克风权限**（HTTPS 页面的标准流程，点「允许」即可）；底部有「**麦克风录音**」开关（默认开，状态记在浏览器本地）。录屏/录制时会自动启用，平时不采集、不上传。
 - **工作方式**：点击控制台「开始录制」后，服务端通过 WebSocket 下发 `{"type":"record","on":true}` → 手机端用 `MediaRecorder` 采麦克风（Opus/WebM，约 64 kbps，每 250ms 出一片）→ 以 `PCA1` 前缀的二进制帧经同一条 WS 发到电脑 → 电脑端先写入临时文件；点击「停止录制」后，ffmpeg 用第二遍 **`-c:v copy -c:a aac`** 把音轨无损合进原 MP4（视频流不二次编码），并清理临时文件。
+- **视频不转码直存（2.7.0）**：手机走 H.264 时，录制从首个关键帧起把手机上传的 Annex-B 码流直接 `-c:v copy` 封装成 MP4（关键帧自带 SPS/PPS），不再解 JPEG 再编码——录制增量 CPU 约 0.1 ms/帧，成片体积约为转码版的 1/3.5；JPEG 链路仍走原 `libx264 -preset ultrafast -crf 20` 转码。控制台录制中显示「视频：H.264 直存（不转码）」或「JPEG 转码」。
 - **状态提示**：录制中控制台「录制」卡片显示 `声音：手机麦克风已接入` 或 `声音：等待手机麦克风（需在手机端允许麦克风）`；结束后显示 `上次录制（含声音）` 或 `（无声）`，并弹出提示（例如「录制已保存（含声音）」）。手机端开关右侧显示 `已开启 / 录制中·送声音 / 未授权 / 已关闭`。
 - **没有声音时怎么排查**：① 看手机页底部「麦克风录音」是否已开启、右侧是否显示「未授权」——未授权时点一下开关重新触发授权；② 手机与电脑的 Wi-Fi 是否正常（推流画面在动即可）；③ 录完看控制台「上次录制」是否标注 `（含声音）`；④ 用手机自带录音确认麦克风本身正常；⑤ 浏览器若禁止了麦克风（地址栏站点设置），恢复后刷新页面。
 - **限制**：音频在录制开始时才起录，手机端首次出声会比画面晚约 0.2–0.5 秒；手机锁屏或把浏览器切到后台可能导致音频中断；声音只进录制文件，**虚拟摄像头本身不输出音轨**（会议/直播软件里声音请选电脑麦克风）。
@@ -197,6 +200,27 @@ python tools\fake_phone.py --url wss://127.0.0.1:8765 --fps 20 --width 1280 --he
 **手机端同步修复**：切后台/锁屏后 ArkWeb 回收 `VideoEncoder`（`state` 变 `closed`），旧逻辑 `pump()` 只看 `state === "configured"`，会一直走 JPEG 分支不再重建硬编器。现在 `visibilitychange` 回前台与每轮 `pump()` 都会 `syncCodec()` 重建，H.264 可自动恢复。
 
 > 回归：`tests/smoke_test.py` **93 通过 / 0 失败**（新增「H.264 直通帧接入虚拟摄像头：raw_frames 递增」）；`/api/status` 的 `vcam.raw_frames` 可看直通帧计数。真机对比数据（优化前后）见下方「性能对比记录」。
+
+### 2.12 录制直存、直通防回落与断线重连同步（2.7.0）
+
+**① 录制 H.264 直存（不转码）**
+
+- `app/recorder.py`：`start()` 判断 `hub.h264_ingest.alive` 且手机会话在线 → 改用 `ffmpeg -f h264 -framerate <fps> -i pipe:0 -an -c:v copy -movflags +faststart`；`hub.feed_h264()` 把每个 `PCV1` 分片的 Annex-B 数据原样交给 `recorder.feed_h264(key, data)`，首个关键帧前先等待（残帧丢弃），关键帧自带 SPS/PPS 可直接封装。fps 优先取手机上报帧率（5–60），否则用设置值（避免启动瞬间 `measured_fps()` 偏低把成片时长带偏）。
+- JPEG 链路（或直通不可用）仍走原 `image2pipe mjpeg → libx264 -preset ultrafast -crf 20`；`status()` 与 `stop()` 返回值增 `mode: "h264" | "mjpeg"`，控制台录制中显示当前视频模式；手机麦克风音频合成逻辑两种模式复用（第二遍 `-c:v copy -c:a aac 128k`）。
+- 基准 `python tools/bench_record.py`（720×1280@30，240 帧）：录制增量成本（不含与预览共用的 MJPEG 解码）旧 12.44 ms/帧、单核 80 fps、成片 9.12 MB → 新 0.11 ms/帧、单核 9524 fps、成片 2.58 MB（每帧 CPU −12.3 ms，约 118×，成片 −72%）。
+
+**② 直通在线时不回落 JPEG**
+
+- 现象（2.6.0 真机 1080×1920 输出）：stream 的 JPEG 26 fps、直通帧只有 17.3 fps，PhoneCam 主进程约 106% 单核、两个 ffmpeg 约 49% + 30% 单核。原因：vcam 线程 `_run` 每来一帧 JPEG（`jpeg_seq` 变化）都要 PIL 解码 + 放大（1080×1920 单帧约 40 ms），把读直通帧的节奏饿住，占着 GIL 反过来压低直通帧率。
+- 修复：`app/vcam.py` 中 `raw` 存在、尺寸匹配且 `time.time() - raw_ts < 1.0` 时，JPEG 帧只更新 `_last_seq` 后跳过，不做解码；直通停发超过 1 秒自动回落 JPEG 路径（直通启动失败/JPEG 模式不受影响）。新增 `vcam.jpeg_frames` 计数（`/api/status`）与 `raw_frames` 对照。
+- 无驱动单测 `python tests/vcam_unit.py`（假摄像头 + 假 Hub）：四段断言——只有 JPEG（jpeg_frames 10）→ 直通在线且 JPEG 更快（raw +15、jpeg 0 增量）→ 停发 1.2 s 后回落 JPEG（jpeg +10）→ 直通恢复（raw +10），全过。
+
+**③ 断线重连后 H.264 解码停摆**
+
+- 现象（真机）：手机切后台/切微信再回来，重连后 `codec=h264` 但 `frames` 不再增长、stream fps 掉到 0（实测 330 分片 0 帧）。根因：重连后手机首发的是 P 帧残帧（编码器 GOP 中途），PC 端 `-probesize 32` 的 ffmpeg 一上来就拿 P 帧试探，解复用器卡在 `non-existing PPS 0 referenced` / `Error submitting packet to decoder: Invalid data found`，之后即使收到关键帧也不再出帧。
+- 修复：`H264Ingest.feed()` 增加同步门控 `_synced`，未同步前丢弃非关键帧，等首个关键帧才写管道（真实码流落盘验证：从关键帧起 30 帧出 30 帧；从 P 帧起 40 帧只出 2 帧）；手机页 `ws.onopen` 置 `S.encKey = true`，重连后第一帧强制关键帧。修复后真机重连实测恢复 22–32 fps。
+
+**真机采样（2.6.0 修复前，鸿蒙 nova，1080×1920 输出，11 秒窗口）**：`codec=h264`、手机 23 fps、手机上行 1850 kbps、stream 26 fps / 1883 kbps、`raw_frames +183`（17.3 fps）、`frames_sent +335`；CPU 增量：PhoneCam 主进程 +11.22 s（106% 单核）、ffmpeg 解码 +5.17 s（49%）、ffmpeg 直通 +3.16 s（30%）。② 修复后的真机直通帧率与 CPU 复测待补（本机 OBS 虚拟摄像头驱动被残留进程占用，见第 8 节）。
 
 ---
 
@@ -406,13 +430,15 @@ PhoneCam/
 
 ```bat
 cd PhoneCam
-python tests\smoke_test.py      :: 服务端端到端（92 项断言，含虚拟摄像头 11 项）
+python tests\smoke_test.py      :: 服务端端到端（80+ 项断言，含虚拟摄像头项与 H.264 同步门控/直存录制）
+python tests\vcam_unit.py       :: 虚拟摄像头线程无驱动单测（假摄像头，四段：JPEG→直通→回落→恢复）
 node tests\browser_e2e.mjs      :: 真实 Chrome 端到端（61 项断言，需 Node 22+、本机 Chrome/Edge 与 ffmpeg）
 ```
 > `smoke_test.py` 需用带 `pyvirtualcam` / `Pillow` / `cryptography` 的 Python 3.12 运行；`browser_e2e.mjs` 需把同一 Python 目录放在 `PATH` 最前（它会启动服务端），运行时请关掉 OBS 虚拟摄像机与正在运行的 PhoneCam。
 
 - `smoke_test.py` 覆盖：HTTPS 服务与页面、二维码、模拟手机 WS 推流、状态统计、`/snapshot.jpg`、MJPEG 流解析、设置下发与手机端分辨率联动、**美颜参数局部修改/预设展开/越界钳制/非法值忽略/开关与下发**、拍照落盘、录制 MP4（ffprobe 校验 H.264/尺寸/时长）、**录制声音（模拟手机发送 PCA1 音频分片 → 录制中 audio=True → ffprobe 校验 AAC 音轨 → 无音频时静音且不含音轨 → 临时文件清理）**、虚拟摄像头激活送帧、**ffmpeg 从系统 OBS Virtual Camera 实采一帧做像素校验（横屏 1280×720 与竖屏 720×1280 各一次）**、虚拟摄像头开关、竖屏模式自动重开与切回、第二部手机替换旧连接、异常输入、**设置落盘与重启后自动恢复（含竖屏模式）**、进程存活。
 - `browser_e2e.mjs` 覆盖：无头 Chrome（假摄像头）打开 `/phone` 真实推流、点击 15fps / 标清 / 镜像并校验服务端配置联动、手机页统计面板；**WebGL 美颜画布接管预览 → 打开美颜面板（13 项参数）→ 点预设「白皙」（whiten=42 / 匀肤32 / 柔光26 / 降噪45 / 清晰锐化0）→ 拖「美白」到 100 → 断言服务端参数变化且预览画面平均亮度确实上升 → 拖「匀肤」到 80 → 断言服务端同步 → 检查 `gl.getError()===0`（离屏 FBO 双缓冲正常）**；打开控制台校验状态芯片、MJPEG 预览、二维码、**接入地址为局域网 HTTPS 地址（非 localhost）且二维码编码一致**、**人像美颜卡片（5 预设 / 13 滑块 / 8 滤镜）→ 控制台改磨皮与预设「通透」→ 手机端标签同步**、拍照 / 录制（**手机页自动授权麦克风 → 录制期间收到音频 → ffprobe 校验 MP4 含 AAC 音轨 → 控制台显示含声音、无临时文件残留**）/ 虚拟摄像头开关、**切换竖屏 720×1280** 并校验产物；**第二阶段用 720×1280 的 Y4M 文件作 Chrome 假摄像头**，断言竖屏手机按长边 854 缩放为 480×854 并进入竖屏虚拟摄像头；断言各页面全程无未捕获 JS 异常；截图保存到 `data/_e2e/shots/`。
+- 本轮结果（2.7.0）：`smoke_test.py` **82 通过 / 3 失败** —— 3 项失败（`虚拟摄像头驱动可用`、`虚拟摄像头仍可正常开关`、`重启后虚拟摄像头按保存的竖屏模式就绪`）全部因本机 OBS Virtual Camera 驱动被残留进程占用（`WorkBuddy-app` 加载 `obs-virtualcam-module64.dll` 未释放，`pyvirtualcam` 报 `virtual camera output could not be started`），属环境问题而非代码；其余全部通过，含新增：**8.5 同步门控**（预生成 12 s Annex-B 样本按访问单元切 `PCV1` 分片、从第二个 GOP 中途开始实时节奏发送：中途残帧接入仍能同步解码，实测 H.264 段 `fps=18`）与 **8.5b 录制直存**（`record_dir` 指向临时目录、`mode == "h264"`、成片 >10000 字节、无 warning、ffprobe 校验 h264 / 720×1280 / 时长约 2 s / 无音轨；JPEG 段录制仍走转码并合成 AAC 音轨，时长 2.00 s）。同时修复测试桩 `tools/fake_phone.py` `_ClientWS` 的线程竞态：读线程 `recv()` 会把 socket 超时设成毫秒级，与另一线程发送大 JPEG/音频分片的 `sendall()` 相撞会随机 `socket.timeout` 打死手机线程（高负载时表现为录制无帧/无音频），现加 IO 锁并在发送时用充足超时；修后连续两次冒烟结果稳定一致。`tests/vcam_unit.py` 假摄像头四段全过（直通在线时 `jpeg_frames` 0 增量、`raw_frames` 15 帧）。**待 vcam 驱动释放（重启电脑或重启占用进程）后重跑，预期恢复 0 失败。**`tools/bench_record.py` 实测见「性能对比记录」。
 - 本轮结果（2.6.0）：`smoke_test.py` **93 通过 / 0 失败**（含新增「H.264 直通帧接入虚拟摄像头：`raw_frames` 递增」，实测 H.264 段 `fps=26.0 kbps=2427.8 codec=h264`、`/snapshot.jpg` 正常）。
 - 本轮结果（2.5.1）：`smoke_test.py` **92 通过 / 0 失败**（测试时 OBS 虚拟摄像机已停、`OBS Virtual Camera` 可用；vcam 被占用时其中 2–3 项 vcam 断言会失败，属环境而非代码）。2.5.1 新增断言全部通过：控制台虚拟摄像头卡片含「重新检测」按钮（`btnVcamRetry`）、`POST /api/control {"action":"vcam_reprobe"}` 返回 `ok` 与 `available`；另用临时脚本复现并验证「占用 → 启动时报被占用 → 释放后 2.82–2.94 s 自动恢复可用、自动开启并 active」（模拟 OBS 占用与停止）。`browser_e2e.mjs` **59 通过 / 2 失败**（共 61 项；2 项失败同为 vcam 占用；Chrome 假摄像头下手机页自动切到 `H.264 硬编`，硬编码率约 300 KB/s、上游约 2.5 Mbps）。
 - 2.4.0/2.5.0 断言（仍通过）：`/manifest.webmanifest` 与四个图标、`/favicon.ico` 为合法 ICO（23598 字节）、手机页含 manifest/「添加到桌面」提示/电脑地址、状态含 `app/version/h264_ready`、重复启动被单实例逻辑拦截（退出码 0、原服务不受影响）、H.264 `PCV1` 分片经 ffmpeg 解码后 `codec=h264` 且 fps≥18（实测 20–25 fps、码率按上传字节约 2.2–4.7 Mbps）、720×1280、`/snapshot.jpg` 为合法 JPEG。
@@ -429,10 +455,13 @@ node tests\browser_e2e.mjs      :: 真实 Chrome 端到端（61 项断言，需 
 |---|---|---|---|---|---|
 | 2.6.0 | 虚拟摄像头改吃 H.264 直通 RGB（ffmpeg 缩放补边镜像），去掉每帧 PIL 解 JPEG + 放大 | 端到端吞吐 / Python CPU 每帧 | 19.6 fps / 49.7 ms | 75.2 fps / 9.7 ms | 3.8× / −39.9 ms |
 | 2.6.0 | 同上，输出 720×1280 | 端到端吞吐 / Python CPU 每帧 | 71.1 fps / 12.8 ms | 177.6 fps / 2.8 ms | 2.5× / −10.1 ms |
+| 2.7.0 | 录制直存 `-c:v copy`（手机 H.264 码流直接封装，去掉解 JPEG + libx264 转码） | 录制增量 CPU/帧、单核可承载、成片体积（720×1280@30，`tools/bench_record.py`） | 12.44 ms/帧 / 80 fps / 9.12 MB | 0.11 ms/帧 / 9524 fps / 2.58 MB | 118× / −72% 成片 |
+| 2.7.0 | 重连首片 P 帧残帧致解码停摆 → 同步门控 + 手机强制关键帧 | 真机断线重连后 stream fps | 0（330 分片 0 帧） | 22–32 fps | 恢复出帧 |
+| 2.7.0 | 直通在线时 vcam 跳过 JPEG（去掉每帧 PIL 解码+放大） | `vcam.jpeg_frames` / `raw_frames`（假摄像头单测 `tests/vcam_unit.py`） | 直通在线仍推 JPEG（真机 17.3 fps 直通） | 直通在线 JPEG 0 增量；真机重测待驱动释放 | 代码已合入 |
 
 分阶段微基准（同机、720×1280）：ffmpeg 解 H.264→MJPEG ≈ 4 ms/帧；解 H.264→带缩放补边的 RGB24（1080×1920）≈ 9 ms/帧；PIL 解 720×1280 JPEG ≈ 14.5 ms/帧；PIL 放大 720×1280→1080×1920 ≈ 28.8 ms/帧；pyvirtualcam `send` 的 RGB→设备格式转换在原生模块内，以上均未计入。
 
-真机参照（2.5.1 运行中实测，JPEG 链路 12 fps/13.5 Mbps 时）：PhoneCam 进程 6 秒消耗 CPU 4.14 s（≈ 69% 单核）；换成 H.264 + 2.6.0 直通后的真机 CPU/帧率待下一轮手机端回到 H.264 前台时补测。复现命令：`python tools/bench_pipeline.py 1080x1920 90`。
+真机参照（2.5.1 运行中实测，JPEG 链路 12 fps/13.5 Mbps 时）：PhoneCam 进程 6 秒消耗 CPU 4.14 s（≈ 69% 单核）；2.6.0 直通修复前随手机 23 fps H.264 的 11 秒采样见 2.12 末（主进程 106% 单核 + 两个 ffmpeg 49% / 30%）；2.7.0 修复后真机复测待补。复现命令：`python tools/bench_pipeline.py 1080x1920 90`、`python tools/bench_record.py`、`python tests/vcam_unit.py`。
 
 ---
 

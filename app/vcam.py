@@ -82,6 +82,7 @@ class VirtualCamManager:
         self.error = ""
         self.frames_sent = 0
         self.raw_frames = 0        # 走 H.264 直通帧（零图像处理）发送的帧数
+        self.jpeg_frames = 0       # 走 JPEG 回落路径（PIL 解码 + 缩放）发送的帧数（直通在线时应不增长）
         self._cam = None
         self._mode = None          # 当前已打开设备对应的模式
         self._size = None
@@ -211,6 +212,7 @@ class VirtualCamManager:
         arr = np.asarray(im, dtype=np.uint8)
         self._cam.send(arr)
         self.frames_sent += 1
+        self.jpeg_frames += 1
 
     def _push_raw(self, raw: bytes, size):
         """直通帧：ffmpeg 已按目标尺寸缩放/补边/镜像成 RGB24，这里只包一层零拷贝视图直接发送。"""
@@ -283,6 +285,7 @@ class VirtualCamManager:
                 raw = hub.raw
                 raw_seq = hub.raw_seq
                 raw_w, raw_h = hub.raw_w, hub.raw_h
+                raw_ts = hub.raw_ts
                 mirror = bool(hub.settings.get("mirror"))
             if not enabled:
                 self._close_cam()
@@ -311,6 +314,12 @@ class VirtualCamManager:
                     self._last_raw_seq = 0
                     self._close_cam()
                     self._next_retry = time.time() + 3.0
+                continue
+            # 直通管线在线（近期持续收到直通帧）：JPEG 一律跳过，不回落 PIL 解码/放大。
+            # 否则 JPEG 帧率略高于直通帧率（实测 26 vs 17 fps）时，每来一帧 JPEG 就多做一次
+            # PIL 解码+放大（1080×1920 约 40ms），把直通读帧线程饿住，CPU 占用反而翻倍。
+            if raw is not None and (raw_w, raw_h) == tuple(size) and (time.time() - raw_ts) < 1.0:
+                self._last_seq = seq        # 标记该 JPEG 帧已处理（跳过），避免内层等待循环空转
                 continue
             if not have_new or jpeg is None:
                 continue
@@ -342,5 +351,6 @@ class VirtualCamManager:
             "fps": CAM_FPS,
             "frames_sent": self.frames_sent,
             "raw_frames": self.raw_frames,
+            "jpeg_frames": self.jpeg_frames,
             "error": self.error,
         }

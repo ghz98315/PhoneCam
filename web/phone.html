@@ -742,6 +742,7 @@ void main(){ gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }
     S.ws = ws;
     ws.onopen = function(){
       S.wsReady = true; S.reconnectDelay = 600;
+      S.encKey = true;   /* 重连/首次连上后强制下一帧为关键帧，PC 端解码器立刻同步（不用等 2 秒周期） */
       sendHello(); updatePill();
     };
     ws.onmessage = function(ev){

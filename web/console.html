@@ -585,7 +585,8 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
       S.recBase = rec.elapsed_s; S.recBaseAt = Date.now();
       $("recMeta").className = "meta";
       var ainfo = rec.audio ? " · 声音：手机麦克风已接入" : " · 声音：等待手机麦克风（需在手机端允许麦克风）";
-      $("recMeta").innerHTML = "正在录制 → <span class=\"mono\">" + fmtPath(rec.path) + "</span>" + ainfo;
+      var minfo = rec.mode === "h264" ? " · 视频：H.264 直存（不转码）" : " · 视频：JPEG 转码";
+      $("recMeta").innerHTML = "正在录制 → <span class=\"mono\">" + fmtPath(rec.path) + "</span>" + ainfo + minfo;
     } else {
       S.recBase = 0; $("recTime").textContent = "";
       if (rec.error){ $("recMeta").className = "meta err"; $("recMeta").textContent = rec.error; }

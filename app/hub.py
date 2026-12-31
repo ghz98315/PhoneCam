@@ -395,6 +395,8 @@ class Hub:
         data = payload[5:]
         if not data:
             return
+        # 录制直存：录制器处于 h264 模式且已武装时，把原始分片原样写入录制管道（未录制时为空操作）
+        self.recorder.feed_h264(key, data)
         ing = self.h264_ingest
         if ing is None or ing.session is not sess or not ing.alive:
             if ing is not None:

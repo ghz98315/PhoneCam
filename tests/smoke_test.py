@@ -136,6 +136,41 @@ def read_mjpeg(want_bytes=220000, timeout=10.0):
     return buf
 
 
+def _annexb_chunks(data: bytes):
+    """把 Annex-B H.264 字节流按「访问单元」切成 PCV1 分片：返回 [(is_key, bytes)]。
+
+    与真实手机端一致：一条 WS 二进制消息 = 一帧（-threads 1 时 1 帧 = 1 个 slice NAL）；
+    块内含 IDR（NAL 类型 5）或 SPS（7）记为关键帧。
+    """
+    nal = []
+    i, n = 0, len(data)
+    while i < n - 3:
+        if data[i] == 0 and data[i + 1] == 0:
+            if data[i + 2] == 1:
+                nal.append((i, 3)); i += 3; continue
+            if data[i + 2] == 0 and i + 3 < n and data[i + 3] == 1:
+                nal.append((i, 4)); i += 4; continue
+        i += 1
+    chunks = []
+    cur = bytearray()
+    has_vcl = has_key = False
+    for k, (st, sc) in enumerate(nal):
+        en = nal[k + 1][0] if k + 1 < len(nal) else n
+        t = data[st + sc] & 0x1F
+        is_vcl = t in (1, 5)
+        if has_vcl and (is_vcl or t in (6, 7, 8, 9)):
+            chunks.append((has_key, bytes(cur)))
+            cur = bytearray(); has_vcl = has_key = False
+        cur += data[st:en]
+        if is_vcl:
+            has_vcl = True
+        if t in (5, 7):
+            has_key = True
+    if cur:
+        chunks.append((has_key, bytes(cur)))
+    return chunks
+
+
 def main():
     if os.path.isdir(DATA):
         shutil.rmtree(DATA, ignore_errors=True)
@@ -494,8 +529,9 @@ def main():
         if not shutil.which("ffmpeg"):
             check("H.264 硬编推流：环境缺少 ffmpeg，无法验证", False, "ffmpeg 不在 PATH")
         else:
-            hw = hproc = None
+            hw = None
             stop_rx = threading.Event()
+            stop_tx = threading.Event()
             try:
                 hw = _ws_connect_plain(PORT)
                 hw.send_json({"type": "hello", "name": "H264Phone", "w": 720, "h": 1280, "fps": 30, "device": "h264 fake"})
@@ -517,29 +553,42 @@ def main():
                             break
 
                 threading.Thread(target=_hrx, daemon=True).start()
-                # ffmpeg -re 限速 30fps 实时产出 Annex-B H.264，按 4KB 切片伪装成手机硬编分片
-                hproc = subprocess.Popen(
-                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi",
-                     "-i", "testsrc2=size=720x1280:rate=30", "-t", "6", "-c:v", "libx264",
-                     "-preset", "veryfast", "-tune", "zerolatency", "-profile:v", "main", "-g", "30", "-bf", "0",
-                     "-pix_fmt", "yuv420p", "-b:v", "2500000", "-f", "h264", "pipe:1"],
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                # 预生成 12s Annex-B 样本，按「访问单元」切成 PCV1 分片（一条消息 = 一帧；仅 IDR/SPS 块带关键帧标志，
+                # 帧内字节完整），再按 30fps 实时节奏发送——与真实手机 WebCodecs 硬编发出的二进制帧格式一致
+                h264_file = os.path.join(DATA, "h264_sample.h264")
+                subprocess.run(
+                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                     "-i", "testsrc2=size=720x1280:rate=30", "-t", "12", "-c:v", "libx264",
+                     "-preset", "veryfast", "-tune", "zerolatency", "-threads", "1", "-profile:v", "main",
+                     "-g", "30", "-bf", "0", "-pix_fmt", "yuv420p", "-b:v", "2500000", "-f", "h264", h264_file],
+                    check=True, timeout=90)
+                aus = _annexb_chunks(open(h264_file, "rb").read())
+                # 从「第二段 GOP 的中途」开始发（首批分片是 P 帧残帧）：验证 PC 端丢弃残帧、等到带 SPS/PPS 的
+                # 关键帧后能正常同步解码（修复前 ffmpeg 会卡死在 non-existing PPS，永久解不出帧）
+                kidx = [i for i, (k, _) in enumerate(aus) if k]
+                start_i = kidx[1] - 20 if len(kidx) > 1 and kidx[1] > 20 else 0
+                send_aus = aus[start_i:]
 
                 def _htx():
-                    while True:
-                        ch = hproc.stdout.read(4096)
-                        if not ch:
+                    period = 12.0 / max(1, len(aus))
+                    nxt = time.time()
+                    for is_key, au in send_aus:
+                        if stop_tx.is_set():
                             break
                         try:
-                            hw.send_binary(b"PCV1" + b"\x01" + ch)
+                            hw.send_binary(b"PCV1" + (b"\x01" if is_key else b"\x00") + au)
                         except Exception:
                             break
+                        nxt += period
+                        d = nxt - time.time()
+                        if d > 0:
+                            time.sleep(d)
 
                 threading.Thread(target=_htx, daemon=True).start()
                 ok = wait_for(lambda: (status()["phone"] or {}).get("name") == "H264Phone"
                               and status()["stream"].get("codec") == "h264" and status()["stream"]["fps"] >= 18, timeout=12)
                 sm = status()["stream"]
-                check("手机 H.264 分片（PCV1）解码后接入帧管线：codec=h264、帧率≥18", ok,
+                check("H.264 分片（PCV1）从 GOP 中途接入（先残帧后关键帧）仍能同步解码：codec=h264、帧率≥18", ok,
                       "fps=%.1f kbps=%s codec=%s" % (sm["fps"], sm["kbps"], sm.get("codec")))
                 check("H.264 模式下码率按手机上传字节统计且画面 720×1280（不再把 PC 端中间 JPEG 算成码率）",
                       sm["width"] == 720 and sm["height"] == 1280 and 300 <= sm["kbps"] <= 6000,
@@ -548,6 +597,39 @@ def main():
                 check("H.264 解码出的帧可正常快照（合法 JPEG 720×1280）",
                       code == 200 and snap[:2] == b"\xff\xd8" and jpeg_size(snap) == (720, 1280),
                       "%s %s" % (code, jpeg_size(snap)))
+
+                # ---- 8.5b 录制直存（2.7.0）：H.264 推流期间录制走 -c:v copy，不转码 ----
+                control({"action": "settings", "record_dir": rec_custom})     # 写入测试目录，不碰真实「下载」
+                r_h = control({"action": "record", "on": True})
+                rec_h = r_h.get("path", "")
+                check("H.264 推流期间开始录制 → 直存模式（mode=h264，不转码）",
+                      r_h.get("ok") is True and r_h.get("mode") == "h264" and status()["recording"].get("mode") == "h264", str(r_h))
+                time.sleep(2.0)
+                st_h = status()["recording"]
+                check("H.264 直存录制中：active=True、mode=h264",
+                      st_h.get("active") is True and st_h.get("mode") == "h264",
+                      str({k: st_h.get(k) for k in ("active", "mode")}))
+                r_h2 = control({"action": "record", "on": False})
+                rec_h = r_h2.get("path") or rec_h
+                h_size = os.path.getsize(rec_h) if rec_h and os.path.exists(rec_h) else 0
+                check("H.264 直存录制停止并成片（保存到录制目录、>10KB、无警告、mode=h264）",
+                      r_h2.get("ok") and os.path.dirname(rec_h) == os.path.abspath(rec_custom) and h_size > 10000
+                      and not r_h2.get("warning") and r_h2.get("mode") == "h264",
+                      "%s bytes=%s warn=%s" % (rec_h, h_size, r_h2.get("warning")))
+                if ffprobe and rec_h and os.path.exists(rec_h):
+                    pr = subprocess.run([ffprobe, "-v", "error",
+                                         "-show_entries", "stream=codec_type,codec_name,width,height:format=duration",
+                                         "-of", "json", rec_h], capture_output=True, text=True)
+                    info = json.loads(pr.stdout or "{}")
+                    v0 = next((x for x in (info.get("streams") or []) if x.get("codec_type") == "video"), {})
+                    a0 = next((x for x in (info.get("streams") or []) if x.get("codec_type") == "audio"), {})
+                    dur = float((info.get("format") or {}).get("duration") or 0)
+                    check("ffprobe 校验 H.264 直存成片：h264 / 720×1280 / 时长约 2s / 无音轨",
+                          v0.get("codec_name") == "h264" and v0.get("width") == 720 and v0.get("height") == 1280
+                          and 0.5 <= dur <= 4.0 and not a0,
+                          "codec=%s %sx%s dur=%.2fs audio=%s" % (v0.get("codec_name"), v0.get("width"), v0.get("height"), dur, a0.get("codec_name")))
+                control({"action": "settings", "record_dir": ""})             # 还原为默认目录，保持后续断言口径
+
                 vc = status()["vcam"]
                 if vc.get("available"):
                     r0 = vc.get("raw_frames") or 0
@@ -556,15 +638,18 @@ def main():
                     check("H.264 直通帧接入虚拟摄像头：raw_frames 递增（ffmpeg 直接输出 RGB，去掉 PIL 解码+缩放）",
                           okr, "raw_frames=%s(前 %s) frames_sent=%s err=%s"
                           % (vc2.get("raw_frames"), r0, vc2.get("frames_sent"), vc2.get("error")))
+                    j0 = vc2.get("jpeg_frames") or 0
+                    r1 = vc2.get("raw_frames") or 0
+                    time.sleep(1.2)
+                    vc3 = status()["vcam"]
+                    check("直通管线在线时不回落 JPEG 路径（jpeg_frames 不增长，避免每帧多一次 PIL 解码+缩放）",
+                          (vc3.get("jpeg_frames") or 0) == j0 and (vc3.get("raw_frames") or 0) > r1 + 5,
+                          "jpeg_frames %s→%s raw_frames %s→%s" % (j0, vc3.get("jpeg_frames"), r1, vc3.get("raw_frames")))
             except Exception as e:
                 check("H.264 硬编推流接入完成", False, str(e)[:80])
             finally:
                 stop_rx.set()
-                try:
-                    if hproc is not None:
-                        hproc.kill()
-                except Exception:
-                    pass
+                stop_tx.set()
                 try:
                     if hw is not None:
                         hw.sock.close()
