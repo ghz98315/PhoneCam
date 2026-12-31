@@ -93,6 +93,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
 
 .footrow{margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--mut)}
 .footrow b{color:#cfdcea;font-weight:500}
+.camflip{border:0;padding:0;background:none;color:var(--mut);font:inherit;cursor:pointer;text-align:left;display:inline-flex;align-items:center;gap:3px}
+.camflip b{color:#cfdcea;font-weight:500}
+.camflip:active{opacity:.6}
 .micst{font-size:11.5px;color:var(--mut);max-width:64%;text-align:right;line-height:1.35}
 .micst.ok{color:#6fe0bd}
 .micst.bad{color:#ff9f8f}
@@ -180,7 +183,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:20px;heigh
   </div>
 
   <div class="footrow">
-    <span>镜头：<b id="camLabel">默认</b></span>
+    <button class="camflip" id="btnFlipText" aria-label="切换前后摄像头">镜头：<b id="camLabel">默认</b> · 点此切换 ⇄</button>
     <label class="sw"><input type="checkbox" id="swMirror"><i></i>镜像预览</label>
   </div>
   <div class="footrow">
@@ -465,7 +468,7 @@ void main(){ gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }
                 clarity:0, sharpen:0,
                 brightness:0, contrast:0, saturation:0, temp:0, filter:"none", filter_strength:0 } },
     canvas: null, ctx: null, glOk: false,
-    facing: "user", deviceId: null, devices: [], devIndex: -1,
+    facing: "environment", deviceId: null, devices: [], devIndex: -1,
     dropped: 0, statFrames: 0, statBytes: 0, lastStatAt: performance.now(),
     fps: 0, kbps: 0, rtt: null, wakeLock: null, reconnectDelay: 600,
     dragKey: null,
@@ -749,6 +752,7 @@ void main(){ gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }
       if (typeof ev.data !== "string") return;
       var d; try{ d = JSON.parse(ev.data); }catch(e){ return; }
       if (d.type === "config"){ applyConfig(d); }
+      else if (d.type === "switch_camera"){ flipCamera(); }
       else if (d.type === "ping"){ sendJson({ type:"pong", t:d.t }); }
       else if (d.type === "rtt"){ S.rtt = Math.round(Number(d.ms) || 0); updateStatsUI(); }
       else if (d.type === "record"){
@@ -884,6 +888,8 @@ void main(){ gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }
       if (idx >= 0) S.devIndex = idx;
       var lbl = (S.track && S.track.label) || (S.devices[S.devIndex] && S.devices[S.devIndex].label) || "默认";
       lbl = lbl.replace(/\s*\([0-9a-f-]{20,}\)\s*$/i, "").replace(/^.*?,\s*/, "");
+      if (/front|user/i.test(lbl)) lbl = "前置";
+      else if (/back|rear|environment/i.test(lbl)) lbl = "后置";
       if (S.devices.length > 1) lbl += "（" + (S.devIndex + 1) + "/" + S.devices.length + "）";
       $("camLabel").textContent = lbl.slice(0, 26);
     }catch(e){}
@@ -1293,6 +1299,7 @@ void main(){ gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }
       if (S.streaming) sendHello();
     });
     $("btnFlip").addEventListener("click", flipCamera);
+    $("btnFlipText").addEventListener("click", flipCamera);
     $("segRes").addEventListener("click", function(e){
       var b = e.target.closest("button"); if (!b) return;
       pushSetting({ max_width:Number(b.dataset.v) });

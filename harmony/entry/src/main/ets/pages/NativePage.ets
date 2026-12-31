@@ -484,6 +484,8 @@ struct NativePage {
       } else if (!on && this.recording) {
         this.stopAudio();
       }
+    } else if (t === 'switch_camera') {
+      this.switchCamera();
     } else if (t === 'replaced') {
       this.fail('已被另一部手机替换');
     } else if (t === 'bye') {

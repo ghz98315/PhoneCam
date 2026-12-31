@@ -615,6 +615,13 @@ class Hub:
             return r
         if action == "snapshot":
             return self.snapshot()
+        if action == "switch_camera":
+            sess = self.phone
+            if sess is None or sess.closed:
+                return {"ok": False, "error": "当前没有连接的手机"}
+            sess.push_json({"type": "switch_camera"})
+            sess.drain_outbox()
+            return {"ok": True}
         if action == "switch_phone":
             return self.switch_phone(name=str(payload.get("name") or ""),
                                      index=int(payload.get("index", -1)))

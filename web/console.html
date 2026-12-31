@@ -361,6 +361,10 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
         <label>水平镜像（自拍视角）</label>
         <label class="switch"><input type="checkbox" id="swMirror"><span class="sl"></span></label>
       </div>
+      <div class="setrow">
+        <label>前后摄像头（手机端执行翻转）</label>
+        <button class="btn" id="btnFlipCam">翻转摄像头</button>
+      </div>
       <div class="setcol">
         <div class="head"><label>画面旋转（手机倒置安装时选 180°）</label></div>
         <div class="seg" id="segRotate">
@@ -741,6 +745,11 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
     var on = this.checked;
     var r = await control({ action:"settings", mirror:on });
     if (!r.ok) this.checked = !on;
+    poll();
+  });
+  $("btnFlipCam").addEventListener("click", async function(){
+    var r = await control({ action:"switch_camera" });
+    if (!r.ok) toast((r && r.error) || "切换失败：没有连接的手机");
     poll();
   });
   $("segRotate").addEventListener("click", async function(e){
