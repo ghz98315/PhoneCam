@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "PhoneCam 手机摄像头"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "PhoneCam —— 把手机变成电脑摄像头"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "PhoneCam"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "用于采集画面并推送到电脑，作为电脑摄像头"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "用于录制视频时把手机麦克风声音一并录入"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "PhoneCam 手机端入口模块",
+  "main": "",
+  "author": "ghz98315",
+  "license": "MIT",
+  "dependencies": {}
+}

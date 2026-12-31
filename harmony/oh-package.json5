@@ -1,0 +1,8 @@
+{
+  "modelVersion": "5.0.0",
+  "description": "PhoneCam 手机端（HarmonyOS NEXT HAP）",
+  "dependencies": {
+  },
+  "devDependencies": {
+  }
+}
