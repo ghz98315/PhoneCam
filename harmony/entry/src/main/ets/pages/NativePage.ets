@@ -28,6 +28,8 @@ struct NativePage {
   @State statKbps: number = 0;
   @State errText: string = '';
   @State recordingAudio: boolean = false;
+  @State facingBack: boolean = true;   // true=后置 / false=前置
+  @State switching: boolean = false;   // 相机切换中
 
   private ws: webSocket.WebSocket | null = null;
   private hbTimer: number = -1;
@@ -68,6 +70,7 @@ struct NativePage {
   private sensorH: number = 0;
   private stopped: boolean = true;
   private packer: image.ImagePacker | null = null;
+  private loopGen: number = 0;         // 收帧循环代数：切相机时作废旧循环，防止双循环并发
 
   aboutToAppear(): void {
     const ov = AppStorage.get<string>('overrideServer');
@@ -158,22 +161,27 @@ struct NativePage {
         reject(new Error('没有可用相机'));
         return;
       }
-      // 优先后置摄像头；没有后置时退回任意内置设备，再退回第一个设备
-      let dev = devices[0];
+      // 按当前朝向选择：后置/前置优先；没有该朝向时退回任意内置设备，再退回第一个设备
+      const want = this.facingBack ? camera.CameraPosition.CAMERA_POSITION_BACK
+        : camera.CameraPosition.CAMERA_POSITION_FRONT;
+      let dev: camera.CameraDevice | null = null;
       for (let i = 0; i < devices.length; i++) {
         if (devices[i].connectionType === camera.ConnectionType.CAMERA_CONNECTION_BUILT_IN
-          && devices[i].cameraPosition === camera.CameraPosition.CAMERA_POSITION_BACK) {
+          && devices[i].cameraPosition === want) {
           dev = devices[i];
           break;
         }
       }
-      if (dev.cameraPosition !== camera.CameraPosition.CAMERA_POSITION_BACK) {
+      if (dev === null) {
         for (let i = 0; i < devices.length; i++) {
           if (devices[i].connectionType === camera.ConnectionType.CAMERA_CONNECTION_BUILT_IN) {
             dev = devices[i];
             break;
           }
         }
+      }
+      if (dev === null) {
+        dev = devices[0];
       }
       const cap = cm.getSupportedOutputCapability(dev, camera.SceneMode.NORMAL_PHOTO);
       const profiles = cap.previewProfiles;
@@ -247,7 +255,8 @@ struct NativePage {
               // 独立串行收帧循环（见 startCaptureLoop），不使用 imageArrival 回调
               this.startCaptureLoop();
               this.phase = 'running';
-              this.statusText = '已连接 · 竖屏 ' + this.frameW + '×' + this.frameH;
+              this.statusText = '已连接 · ' + (this.facingBack ? '后置' : '前置') +
+                ' · 竖屏 ' + this.frameW + '×' + this.frameH;
               resolve();
             }).catch((e: BusinessError) => {
               reject(e);
@@ -320,6 +329,63 @@ struct NativePage {
       this.phase = 'stopped';
       this.statusText = '已停止';
     }
+  }
+
+  /** 仅停相机管线（会话/输出/输入/收帧器），WebSocket 与心跳保持不动 */
+  private stopCameraOnly(): void {
+    this.loopGen += 1;               // 作废旧收帧循环
+    const recv = this.receiver;
+    this.receiver = null;
+    this.packer = null;
+    this.encoding = false;
+    this.lastSendMs = 0;
+    try {
+      if (this.session) {
+        this.session.stop();
+        this.session.release();
+      }
+    } catch (e) {
+    }
+    try {
+      if (this.previewOut) {
+        this.previewOut.release();
+      }
+    } catch (e) {
+    }
+    try {
+      if (this.camInput) {
+        this.camInput.close();
+      }
+    } catch (e) {
+    }
+    try {
+      if (recv) {
+        recv.release();
+      }
+    } catch (e) {
+    }
+    this.session = null;
+    this.previewOut = null;
+    this.camInput = null;
+  }
+
+  /** 翻转前后摄像头：重建相机管线，WebSocket 连接保持不断 */
+  private switchCamera(): void {
+    if (this.phase !== 'running' || this.switching) {
+      return;
+    }
+    this.switching = true;
+    this.statusText = '正在切换摄像头…';
+    this.stopCameraOnly();
+    this.facingBack = !this.facingBack;
+    this.openCamera().then(() => {
+      this.switching = false;
+      this.statusText = '已连接 · ' + (this.facingBack ? '后置' : '前置') +
+        ' · 竖屏 ' + this.frameW + '×' + this.frameH;
+    }).catch((e: BusinessError | Error) => {
+      this.switching = false;
+      this.fail('切换摄像头失败：' + this.errMsg(e));
+    });
   }
 
   // ---------- WebSocket ----------
@@ -433,14 +499,15 @@ struct NativePage {
    * 会导致约 2 秒后预览 Surface 缓冲池耗尽、相机停摆）。
    */
   private startCaptureLoop(): void {
+    const gen = ++this.loopGen;
     const tick = (): void => {
-      // 循环存活只依赖相机会话（stopped/receiver），与 wsOpen 解耦：
+      // 循环存活只依赖相机会话（stopped/receiver/代数），与 wsOpen 解耦：
       // openCamera 先于 connectWs 完成，若在 wsOpen 时退出，循环会在首帧前死亡
-      if (this.stopped || !this.receiver) {
+      if (this.stopped || !this.receiver || gen !== this.loopGen) {
         return;
       }
       this.receiver.readLatestImage().then((img: image.Image) => {
-        if (this.stopped || !this.receiver) {
+        if (this.stopped || !this.receiver || gen !== this.loopGen) {
           img.release().catch(() => {
           });
           return;
@@ -452,7 +519,7 @@ struct NativePage {
       }).catch(() => {
         // 队列暂时为空或瞬时错误：稍后重试（readLatestImage 不会阻塞等待）
         this.loopRejects += 1;
-        if (!this.stopped && this.receiver) {
+        if (!this.stopped && this.receiver && gen === this.loopGen) {
           setTimeout(tick, 20);
         }
       });
@@ -671,7 +738,8 @@ struct NativePage {
     this.statFps = fps;
     this.statKbps = kbps;
     this.statFrames += Math.round(fps);
-    this.statusText = '已连接 · 竖屏 ' + this.frameW + '×' + this.frameH +
+    this.statusText = '已连接 · ' + (this.facingBack ? '后置' : '前置') +
+      ' · 竖屏 ' + this.frameW + '×' + this.frameH +
       (this.rotate180 ? ' · 旋转180°' : '');
     this.sendText(JSON.stringify({
       'type': 'stats', 'fps': fps, 'kbps': kbps, 'drop': this.framesDropped,
@@ -800,6 +868,20 @@ struct NativePage {
             this.start();
           }
         })
+      if (this.phase === 'running') {
+        Button(this.switching ? '切换中…' : (this.facingBack ? '翻转到前置摄像头' : '翻转到后置摄像头'))
+          .width('100%')
+          .height(46)
+          .fontSize(16)
+          .backgroundColor('#1E293B')
+          .fontColor('#93C5FD')
+          .borderRadius(12)
+          .margin({ top: 12 })
+          .enabled(!this.switching)
+          .onClick(() => {
+            this.switchCamera();
+          })
+      }
       Button('返回')
         .width('100%')
         .height(46)
