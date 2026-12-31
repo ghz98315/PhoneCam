@@ -4,7 +4,9 @@
 
 一套「手机当电脑摄像头」的完整软件：手机浏览器采集摄像头画面 → **手机端 WebGL 实时人像美颜** → 局域网 WebSocket 推流 → 电脑端输出到系统虚拟摄像头（OBS Virtual Camera，支持**横屏 1280×720 / 竖屏 720×1280 / 竖屏超清 1080×1920**），会议/直播软件（腾讯会议、视频号直播伴侣、抖音直播伴侣、OBS 等）里直接选它即可。**手机端免装 App**，画面不经过任何云端服务器。电脑端提供安装包 `dist\PhoneCamSetup.exe`（装完即得桌面应用窗口与开始菜单入口），也可直接双击绿色版 `dist\PhoneCam.exe` 或运行 `python run.py`。
 
-> 当前版本 **2.7.2**（2026-12-31）：**真机复测 + 直存兜底精修**。2.7.1 兜底切 JPEG 转码时按 `measured_fps()` 打 PTS，编码器刚停摆时该值偏低（真机 5 s 录制被记成 3.44 s）；2.7.2 改为优先用手机上报 `phone_fps`，兜底巡检窗口 1.5 s → 2 s。真机复测（nova `CRS-AL00` / HarmonyOS 7.0，1080×1920 输出，10.3 s 窗口）：`codec=h264`、手机 28 fps / 2283 kbps、stream 28.9 fps / 2263 kbps、虚拟摄像头 `raw_frames` **32.2 fps**（2.6.0 修复前 17.3 fps，1.86×）、`jpeg_frames` 0 增量；CPU 增量 PhoneCam 主进程 +7.06 s（69% 单核，修复前 106%）、ffmpeg 解码 +6.34 s（62%）、ffmpeg 直通 +3.02 s（29%），合计 160% 单核（修复前约 185%）。真机录制（5 s，含手机麦克风）：`mode=h264` 起录后遇手机编码器回退，兜底自动切 JPEG 转码，成片 3.24 MB / 3.44 s / 31 帧 / H.264 720×1280 + AAC 声音、无警告；H.264 直存在自动化回归中持续通过（8.5b 1.83 s）。新增 `tools/measure_live.py` 可一键复测。
+> 当前版本 **2.8.0**（2027-01-01）：**鸿蒙原生采集（HAP 阶段二）**。鸿蒙 App 新增「原生模式」：不经浏览器，直接用 Camera Kit 采集 → NV21 转码 JPEG → WebSocket 推流（`harmony/`，HarmonyOS 7.0 / nova CRS-AL00 真机端到端验证：接入 6.8fps、RTT 144ms、虚拟摄像头与录制全链路可用）。调试中定位并修复三个系统级问题：① ImageReceiver 依赖「不读帧自动丢弃」路径会让固件不归还缓冲，约 2 秒后预览停摆（CameraDaemon `RequestSurfaceBuffer failed: 40601000`）——改为**串行收帧循环**（读→转换→立即释放→下一帧）；② 同一 ImagePacker 并发调用 `packToData` 不线程安全，JPEG 编码内部 SIGSEGV（5 次崩溃栈完全一致，`ExtWStream::write`）——编码加**单飞门**（上一帧未完成则丢帧）；③ 鸿蒙 netstack WebSocket 自带协议层心跳（30s PING，无 PONG 约 60s 断连）——PC 端本就回协议 PONG 无需改动，App 加**自动重连**（每 2s 重试、连续 5 次失败才报错，重连不清采集管线，实测断连 2s 无缝恢复）。另有：地址输入校验收紧（IPv4 段/端口范围）、`record.on` 布尔兼容。原生模式现阶段走 JPEG 链路（720×1280 约 8fps，够会议/低帧场景；H.264 硬编与音频见 Roadmap）。
+>
+> 2.7.2（2026-12-31）：**真机复测 + 直存兜底精修**。2.7.1 兜底切 JPEG 转码时按 `measured_fps()` 打 PTS，编码器刚停摆时该值偏低（真机 5 s 录制被记成 3.44 s）；2.7.2 改为优先用手机上报 `phone_fps`，兜底巡检窗口 1.5 s → 2 s。真机复测（nova `CRS-AL00` / HarmonyOS 7.0，1080×1920 输出，10.3 s 窗口）：`codec=h264`、手机 28 fps / 2283 kbps、stream 28.9 fps / 2263 kbps、虚拟摄像头 `raw_frames` **32.2 fps**（2.6.0 修复前 17.3 fps，1.86×）、`jpeg_frames` 0 增量；CPU 增量 PhoneCam 主进程 +7.06 s（69% 单核，修复前 106%）、ffmpeg 解码 +6.34 s（62%）、ffmpeg 直通 +3.02 s（29%），合计 160% 单核（修复前约 185%）。真机录制（5 s，含手机麦克风）：`mode=h264` 起录后遇手机编码器回退，兜底自动切 JPEG 转码，成片 3.24 MB / 3.44 s / 31 帧 / H.264 720×1280 + AAC 声音、无警告；H.264 直存在自动化回归中持续通过（8.5b 1.83 s）。新增 `tools/measure_live.py` 可一键复测。
 >
 > **2.7.1**（2026-12-31）：**H.264 直存录制稳定性修复**。浏览器端到端测试发现 2.7.0 仅在开始时检查解码器进程存活：若手机 WebCodecs 编码器当时已停摆或退回 JPEG（实测 `sess.codec=jpeg`、`ing.last_feed` 已过去 5.62 s），直存模式收不到任何分片、产出 0 字节空文件；同时手机收到「开始录制」时未强制关键帧，低帧率下可能等完整 GOP 才开写。2.7.1 三处修复：① 直存条件收紧为「解码器活着 + 手机当前 `codec=h264` + 1 秒内有真实 H.264 分片到达」；② 直存开始 1.5 s 内仍写入 0 分片而 JPEG 帧持续到达时，自动切换为 JPEG 转码（`Recorder._switch_to_mjpeg`），兜住空文件；③ 手机收到 `record on=true` 立即置 `S.encKey=true` 请求关键帧，不再等周期性 GOP。回归：`smoke_test.py` **98/0**、`browser_e2e.mjs` **65/0**（修复前 60/5，5 项全因该空文件缺陷）。
 >
@@ -591,7 +593,8 @@ Windows 首次监听端口时防火墙会询问，请允许「专用网络」；
 - 许可证：**MIT**（见 [LICENSE](LICENSE)）。
 - 问题反馈与功能建议：在 GitHub 仓库提 Issue。
 - Roadmap（欢迎 PR）：
-  - 已完成：H.264 直通虚拟摄像头（2.6.0，PC 端直接解成 RGB24 送 `pyvirtualcam`）、录制 H.264 直存不转码（2.7.0）、手机端原生 **HAP 阶段一** ArkWeb 壳（`harmony/`，HarmonyOS 7.0 真机已验证）
-  - 手机端原生 **HAP 阶段二/三**（HarmonyOS NEXT：Camera Kit + AVCodec 硬编 + AudioCapturer + WebSocket，复用第 7 节协议与现有电脑端）
+  - 已完成：H.264 直通虚拟摄像头（2.6.0，PC 端直接解成 RGB24 送 `pyvirtualcam`）、录制 H.264 直存不转码（2.7.0）、手机端原生 **HAP 阶段一** ArkWeb 壳与**阶段二** Camera Kit 原生采集推流（`harmony/`，HarmonyOS 7.0 真机已验证）
+  - 手机端原生 **HAP 阶段三**：AudioCapturer 麦克风音频、AVCodec H.264 硬编推流（对齐 PWA 的 H.264 链路）、美颜
+  - 多手机接入（hub 多会话，主/副机切换）
   - 手机端自动发现电脑（UDP 广播 / mDNS），免手输 IP
   - 瘦脸 / 大眼等几何美颜（人脸关键点）、多手机分屏

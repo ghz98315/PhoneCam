@@ -8,7 +8,29 @@
 - 权限：INTERNET、CAMERA、MICROPHONE（后两个为 user_grant，运行时弹窗申请）
 - 图标：沿用 2.5.0 品牌图标（`AppScope/resources/base/media/background.png` 等）
 
-## 当前阶段：阶段一「ArkWeb 壳」
+## 当前阶段：阶段二「Camera Kit 原生采集」（阶段一 ArkWeb 壳继续可用）
+
+主页面仍是 ArkWeb 壳（加载 `/phone` 网页），另有「原生模式（实验）」按钮进入 `pages/NativePage.ets`：**不经浏览器**，直接 Camera Kit 打开后置相机 → ImageReceiver 收帧 → NV21→PixelMap→JPEG（或相机直接出 JPEG）→ `ws://<电脑>:8765/ws?role=phone` 推整帧二进制。支持 `aa start --ps server <addr>` 启动参数覆盖地址。
+
+### 阶段二真机调试定位的三个系统级问题（2026-12-31～2027-01-01）
+
+1. **约 2 秒后预览停摆**：ImageReceiver 若靠「不读帧让固件自动丢弃旧帧」来节流，固件丢弃时不归还缓冲，约 2 秒后预览 Surface 缓冲池耗尽（CameraDaemon `RequestSurfaceBuffer failed: 40601000`），相机永久停摆。修复：**串行收帧循环**（readLatestImage → 取分量 → 转换 → 立即 release → 下一帧，任何时刻只有一张 Image 在手），节流移到发送端、不依赖固件丢弃。
+2. **JPEG 编码 SIGSEGV**：同一 `ImagePacker` 实例并发调用 `packToData` 不是线程安全的（崩溃栈全部死在 `ExtWStream::write`，libjpeg 输出状态破坏）。修复：**单飞门**——上一帧 rotate+encode 未完成时丢弃新帧，任何时刻只有一个编码在跑。
+3. **每 58～60 秒断连**：鸿蒙 netstack WebSocket 自带协议层心跳（默认 30s 发协议 PING，收不到协议 PONG 约 60s 后主动断连）。电脑端 `wsproto.py` 本就回协议 PONG；自建服务端（探针/自写服务）必须实现 opcode 0x9 → 0xA，或连接时传 `{ pingInterval: 0 }` 关闭心跳。App 侧已加自动重连（每 2s 重试、连续 5 次失败才报错，重连不清采集管线）。
+
+调试取证：真机崩溃栈无 root 可用 `hdc shell "hidumper -e --print <bundle> -n 5"` 导出；`hdc shell hilog -x -T <TAG>` 取应用日志；UI 自动化用 `hdc shell uitest uiInput click/dumpLayout`，屏幕常亮可用 `power-shell wakeup` + `power-shell timeout -o 600000`。
+
+### 真机端到端验证（2027-01-01，nova CRS-AL00 / HarmonyOS 7.0）
+
+- 连探针（8899，模拟 PC 行为）：单会话连续 208s+、稳定 8.0fps / ~200KB/s、零断连零崩溃
+- 连电脑端（8765）：接入 720×1280 @6.8fps、RTT 144ms；虚拟摄像头 JPEG 链路正常输出；录制 6.4s 成片正常（JPEG 转码）
+- 断线恢复：探针重启后 App 2 秒内自动重连，采集管线不中断
+
+### 当前限制（阶段三待做）
+
+- 原生模式走 **JPEG 链路**：720×1280 约 8fps（受 NV21→PixelMap→JPEG 逐帧转码 ~60–130ms 限制），H.264 硬编需阶段三 AVCodec
+- 无麦克风音频（阶段三 AudioCapturer）、无美颜
+- `release` 之外的释放路径遵循「读→转→释放」串行原则，勿并发持有 Image
 
 `entry/src/main/ets/pages/Index.ets` 目前是一个壳：
 
@@ -78,6 +100,6 @@ harmony/
 
 ## 后续阶段（Roadmap）
 
-- **阶段二 原生采集**：Camera Kit 预览 + 拍照（ImagePacker 压 JPEG）→ `ws://<电脑IP>:8765/ws?role=phone` 发整帧二进制（电脑端同端口支持明文 WebSocket，原生端不用处理自签证书）；协议见根目录 `README.md` 第 7 节
+- ~~**阶段二 原生采集**~~：已完成（2027-01-01，Camera Kit → JPEG 推流，真机端到端验证通过）
 - **阶段三 原生硬编**：AVCodec VideoEncoder（surface 模式）输出 H.264 → AVCC 转 Annex-B → `PCV1` 分片；AudioCapturer + AAC → `PCA1` 分片；美颜着色器移植到 OpenGL ES
 - 其他：扫码获取电脑地址（Scan Kit）、自动发现（UDP 广播）

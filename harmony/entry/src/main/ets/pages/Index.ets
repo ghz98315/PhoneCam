@@ -1,6 +1,6 @@
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { window } from '@kit.ArkUI';
+import { router, window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -10,6 +10,25 @@ const PREF_NAME = 'phonecam_settings';
 const KEY_SERVER = 'server';
 const DEFAULT_SERVER = '192.168.3.2:8765';
 const DEFAULT_PORT = '8765';
+
+/** 校验主机名：纯数字点分则必须是合法 IPv4（4 段、每段 0-255），否则按主机名放行 */
+function validHost(host: string): boolean {
+  if (host.length === 0) {
+    return false;
+  }
+  const parts = host.split('.');
+  const allNum = parts.every((p: string) => /^\d+$/.test(p));
+  if (!allNum) {
+    return /^[A-Za-z0-9\-]+$/.test(host.replace(/\./g, '')) || host === 'localhost';
+  }
+  if (parts.length !== 4) {
+    return false;
+  }
+  return parts.every((p: string) => {
+    const n = Number(p);
+    return n >= 0 && n <= 255 && (p.length === 1 || p[0] !== '0' || p === '0');
+  });
+}
 
 /** 把用户输入整理成 host:port（没写端口时补 8765），不合法返回空串 */
 function normalizeAddr(raw: string): string {
@@ -28,8 +47,15 @@ function normalizeAddr(raw: string): string {
   if (s.indexOf(':') < 0) {
     s = s + ':' + DEFAULT_PORT;
   }
-  const ok = /^[A-Za-z0-9.\-]+:\d{1,5}$/.test(s);
-  return ok ? s : '';
+  const m = s.match(/^([A-Za-z0-9.\-]+):(\d{1,5})$/);
+  if (!m) {
+    return '';
+  }
+  const port = Number(m[2]);
+  if (port < 1 || port > 65535 || !validHost(m[1])) {
+    return '';
+  }
+  return s;
 }
 
 @Entry
@@ -170,6 +196,19 @@ struct Index {
     }
   }
 
+  /** 进入原生采集模式（阶段二实验）：不开网页，直接 Camera Kit 采集推流 */
+  private openNative(): void {
+    const addr = normalizeAddr(this.server);
+    if (addr.length === 0) {
+      this.tip = '地址格式不正确，示例：192.168.3.2:8765';
+      return;
+    }
+    this.server = addr;
+    this.tip = '';
+    this.savePref(addr);
+    router.pushUrl({ url: 'pages/NativePage', params: { server: addr } });
+  }
+
   private backToSetup(): void {
     this.editing = true;
     this.url = '';
@@ -233,6 +272,17 @@ struct Index {
           .margin({ top: 16 })
           .onClick(() => {
             this.open();
+          })
+        Button('原生模式（实验）')
+          .width('100%')
+          .height(44)
+          .fontSize(15)
+          .backgroundColor('#1E293B')
+          .fontColor('#93C5FD')
+          .borderRadius(12)
+          .margin({ top: 10 })
+          .onClick(() => {
+            this.openNative();
           })
       }
       .width('100%')

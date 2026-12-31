@@ -13,6 +13,18 @@ export default class EntryAbility extends UIAbility {
       hilog.warn(DOMAIN, TAG, 'setColorMode failed');
     }
     hilog.info(DOMAIN, TAG, 'Ability onCreate');
+    // 支持命令行覆盖地址：aa start ... --ps server 192.168.3.2:8899
+    try {
+      const ov = want.parameters?.server;
+      if (typeof ov === 'string' && ov.length > 0) {
+        AppStorage.setOrCreate('overrideServer', ov);
+        hilog.info(DOMAIN, TAG, 'override server: %{public}s', ov);
+      } else {
+        AppStorage.setOrCreate('overrideServer', '');
+      }
+    } catch (e) {
+      AppStorage.setOrCreate('overrideServer', '');
+    }
   }
 
   onDestroy(): void {
