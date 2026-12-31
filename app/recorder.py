@@ -69,6 +69,59 @@ class Recorder:
                 return c
         return shutil.which("ffmpeg")
 
+    @staticmethod
+    def _spawn(ff, fps, use_h264, path):
+        """按模式启动 ffmpeg：h264=原始 Annex-B 直存（-c:v copy），mjpeg=JPEG 转码。"""
+        if use_h264:
+            cmd = [
+                ff, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "h264", "-framerate", str(fps), "-i", "pipe:0",
+                "-an", "-c:v", "copy", "-movflags", "+faststart", path,
+            ]
+        else:
+            cmd = [
+                ff, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "image2pipe", "-vcodec", "mjpeg", "-framerate", str(fps), "-i", "-",
+                "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", path,
+            ]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        return subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=flags,
+        )
+
+    def _switch_to_mjpeg(self):
+        """H.264 中途停摆且尚未写入任何分片时，自动切到 JPEG 转码，避免空文件。
+
+        调用方需持有 self._lock。旧 ffmpeg 未写出有效数据，直接重启到同一路径。
+        """
+        old = self._proc
+        if old is not None:
+            try:
+                if old.stdin:
+                    old.stdin.close()
+            except Exception:
+                pass
+            try:
+                old.wait(timeout=3)
+            except Exception:
+                try:
+                    old.kill()
+                except Exception:
+                    pass
+        ff = self._ffmpeg()
+        fps = max(5, min(60, int(round(self.hub.measured_fps() or self.hub.settings.get("fps", 30)))))
+        try:
+            self._proc = self._spawn(ff, fps, False, self.path)
+        except Exception as e:
+            self.error = "H.264 中断后切换 JPEG 转码失败：%s" % e
+            self._writing = False
+            return
+        self.mode = "mjpeg"
+        self._last_seq = self.hub.jpeg_seq
+        log("手机 H.264 推流中断（未收到直存分片），录制自动切换为 JPEG 转码（%d fps）" % fps)
+
     def start(self):
         with self._lock:
             if self.active:
@@ -89,7 +142,11 @@ class Recorder:
             # 手机走 H.264 硬编 → 直存原始流（-c:v copy，不转码）；否则沿用 JPEG → libx264 转码
             sess = getattr(self.hub, "phone", None)
             ing = getattr(self.hub, "h264_ingest", None)
-            use_h264 = bool(ing is not None and ing.alive and sess is not None and not sess.closed)
+            # 必须「解码器活着 + 手机当前 codec=h264 + 1 秒内有真实 H.264 分片到达」才走直存：
+            # WebCodecs 编码器可能因前后台/负载重建或退回 JPEG，此时 ing.alive 仍为 True，
+            # 若据此选直存，JPEG 帧无人接收会产出 0 字节空文件（browser_e2e 实测复现）。
+            use_h264 = bool(ing is not None and ing.alive and sess is not None and not sess.closed
+                            and sess.codec == "h264" and (time.time() - getattr(ing, "last_feed", 0)) <= 1.0)
             if use_h264:
                 # 直存流没有时间戳，靠输入帧率打 PTS：优先用手机上报的实际帧率（手机按 config.fps 编码），
                 # 其次配置帧率；不用 measured_fps()——它随解码启动会短时偏低（实测 13 vs 实际 30），把成片时长带偏
@@ -98,25 +155,8 @@ class Recorder:
             else:
                 fps = int(round(self.hub.measured_fps() or self.hub.settings.get("fps", 30)))
             fps = max(5, min(60, fps))
-            if use_h264:
-                cmd = [
-                    ff, "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "h264", "-framerate", str(fps), "-i", "pipe:0",
-                    "-an", "-c:v", "copy", "-movflags", "+faststart", path,
-                ]
-            else:
-                cmd = [
-                    ff, "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "image2pipe", "-vcodec", "mjpeg", "-framerate", str(fps), "-i", "-",
-                    "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
-                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", path,
-                ]
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             try:
-                proc = subprocess.Popen(
-                    cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, creationflags=flags,
-                )
+                proc = self._spawn(ff, fps, use_h264, path)
             except Exception as e:
                 return {"ok": False, "error": "启动 ffmpeg 失败：%s" % e}
             # 音频临时文件：录制期间按到达顺序追加手机端发来的音频容器分片
@@ -289,13 +329,18 @@ class Recorder:
         hub = self.hub
         while True:
             with hub.cond:
-                # H.264 直存模式由 feed_h264() 直接写管道，本线程不参与
-                while (not self._writing) or self.mode == "h264" or hub.jpeg_seq == self._last_seq:
+                while (not self._writing) or hub.jpeg_seq == self._last_seq:
                     hub.cond.wait(0.5)
                 self._last_seq = hub.jpeg_seq
                 jpeg = hub.jpeg
             with self._lock:
                 if self.mode == "h264":
+                    # H.264 直存由 feed_h264() 直接写管道；本线程借 JPEG 帧到达做兜底巡检：
+                    # 若 1.5s 内一个分片都没写入而 JPEG 持续在来，说明手机已退回 JPEG 或编码器停摆，
+                    # 自动切 JPEG 转码，避免 0 字节空文件。
+                    if (self._writing and self._h264_chunks == 0 and self.started_at
+                            and (time.time() - self.started_at) > 1.5):
+                        self._switch_to_mjpeg()
                     continue
                 proc = self._proc
                 if not self._writing or proc is None or proc.stdin is None:

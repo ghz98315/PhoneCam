@@ -753,7 +753,12 @@ void main(){ gl_FragColor = vec4(texture2D(uTex, vUV).rgb, 1.0); }
       else if (d.type === "rtt"){ S.rtt = Math.round(Number(d.ms) || 0); updateStatsUI(); }
       else if (d.type === "record"){
         S.recWanted = !!d.on;
-        if (S.recWanted) startAudioSend(); else stopAudioSend();
+        if (S.recWanted){
+          startAudioSend();
+          /* PC 端 H.264 直存从下一个关键帧起写；立即请求关键帧，
+             避免低帧率下要等完整 GOP（如 12fps×60帧≈5s）导致短录制空文件 */
+          S.encKey = true;
+        } else stopAudioSend();
       }
       else if (d.type === "replaced"){ S.kicked = true; updatePill(); }
       else if (d.type === "bye"){ S.closedByServer = true; updatePill(); }
