@@ -80,6 +80,19 @@ struct NativePage {
   private beautySmooth: number = 30;
   private beautyWhiten: number = 16;
   private beautyBright: number = 0;
+  // 实验分支：GPU 原地管线（横屏读入 → GL 旋转+美颜 → 竖屏写出，复用缓冲）
+  private ioBuf: ArrayBuffer | null = null;
+  private outPm: image.PixelMap | null = null;
+  private outPmW: number = 0;
+  private outPmH: number = 0;
+  private gpuOk: boolean = true;
+  private gpuFail: number = 0;
+  // 分段计时（ms 累计，供 diag 日志定位瓶颈）
+  private tReadAcc: number = 0;
+  private tNativeAcc: number = 0;
+  private tWriteAcc: number = 0;
+  private tPackAcc: number = 0;
+  private tGpuN: number = 0;
 
   aboutToAppear(): void {
     const ov = AppStorage.get<string>('overrideServer');
@@ -289,6 +302,7 @@ struct NativePage {
     this.stopped = true;
     this.wsOpen = false;
     this.clearPreview();
+    this.releaseGpu();
     this.stopAudio();
     if (this.hbTimer >= 0) {
       clearInterval(this.hbTimer);
@@ -345,6 +359,7 @@ struct NativePage {
   private stopCameraOnly(): void {
     this.loopGen += 1;               // 作废旧收帧循环
     this.clearPreview();
+    this.releaseGpu();
     const recv = this.receiver;
     this.receiver = null;
     this.packer = null;
@@ -623,33 +638,89 @@ struct NativePage {
     });
   }
 
-  /** 实验分支：EGL/GLES2 GPU 着色器美颜（半分辨率分离高斯 + 合成美白），在旋转后、JPEG 编码前执行 */
-  private applyBeauty(pm: image.PixelMap): void {
-    if (!this.beautyOn) {
-      return;
+  /** 释放 GPU 管线复用的缓冲与输出 PixelMap（切相机/停止时调用，并复位失败计数） */
+  private releaseGpu(): void {
+    this.ioBuf = null;
+    const old = this.outPm;
+    this.outPm = null;
+    this.outPmW = 0;
+    this.outPmH = 0;
+    if (old) {
+      old.release().catch(() => {
+      });
     }
-    if (this.beautySmooth < 2 && this.beautyWhiten < 2 && Math.abs(this.beautyBright) < 1) {
-      return;
+    this.gpuOk = true;
+    this.gpuFail = 0;
+  }
+
+  /**
+   * 实验分支第二阶段：GPU 原地管线
+   * 横屏 RGBA 读入复用缓冲 → 单次 GL 处理（旋转 90°/270° + 磨皮 + 美白提亮）→ 写回复用竖屏 PixelMap。
+   * 替代旧路径：PixelMap.rotate() 全帧重采样 + 每帧新分配/拷贝 2 个 3.7MB ArrayBuffer。
+   * 返回竖屏 PixelMap（缓存复用，调用方不得 release）；不可用或失败返回 null（走旧链路回退）。
+   */
+  private gpuFrame(pm: image.PixelMap): image.PixelMap | null {
+    if (!this.gpuOk) {
+      return null;
     }
     try {
       const info = pm.getImageInfoSync();
-      const w = info.size.width;
-      const h = info.size.height;
-      if (info.pixelFormat !== image.PixelMapFormat.RGBA_8888) {
-        hilog.warn(DOMAIN, TAG, 'gpu beauty skip format %{public}d', info.pixelFormat);
-        return;
+      const W = info.size.width;
+      const H = info.size.height;
+      if (info.pixelFormat !== image.PixelMapFormat.RGBA_8888 || W < 2 || H < 2) {
+        return null;
       }
-      const buf = new ArrayBuffer(w * h * 4);
-      pm.readPixelsToBufferSync(buf);
-      const out = nativeBeauty.process(buf, w, h, this.beautySmooth, this.beautyWhiten,
-        this.beautyBright) as ArrayBuffer;
-      pm.writeAllPixelsFromBufferSync(out);
+      const need = W * H * 4;
+      if (!this.ioBuf || this.ioBuf.byteLength !== need) {
+        this.ioBuf = new ArrayBuffer(need);
+      }
+      if (!this.outPm || this.outPmW !== H || this.outPmH !== W) {
+        if (this.outPm) {
+          this.outPm.release().catch(() => {
+          });
+        }
+        this.outPm = image.createPixelMapSync({
+          'size': { 'width': H, 'height': W },
+          'pixelFormat': image.PixelMapFormat.RGBA_8888,
+          'editable': true
+        });
+        this.outPmW = H;
+        this.outPmH = W;
+      }
+      const on = this.beautyOn &&
+        (this.beautySmooth >= 2 || this.beautyWhiten >= 2 || Math.abs(this.beautyBright) >= 1);
+      const t0 = Date.now();
+      pm.readPixelsToBufferSync(this.ioBuf);
+      const t1 = Date.now();
+      const ok = nativeBeauty.process(this.ioBuf, W, H, this.rotate180 ? 2 : 1,
+        on ? this.beautySmooth : 0, on ? this.beautyWhiten : 0, on ? this.beautyBright : 0) as boolean;
+      const t2 = Date.now();
+      if (!ok) {
+        hilog.warn(DOMAIN, TAG, 'gpu process failed');
+        this.gpuFail += 1;
+        if (this.gpuFail >= 3) {
+          this.gpuOk = false;
+        }
+        return null;
+      }
+      this.outPm!.writeAllPixelsFromBufferSync(this.ioBuf);
+      const t3 = Date.now();
+      this.tReadAcc += t1 - t0;
+      this.tNativeAcc += t2 - t1;
+      this.tWriteAcc += t3 - t2;
+      this.tGpuN += 1;
+      return this.outPm;
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'gpu beauty fail');
+      hilog.warn(DOMAIN, TAG, 'gpu frame fail %{public}s', this.errMsg(e as BusinessError));
+      this.gpuFail += 1;
+      if (this.gpuFail >= 3) {
+        this.gpuOk = false;
+      }
+      return null;
     }
   }
 
-  /** 旋转（90°+可选180°）并编码发送；节流 + 编码单飞（并发 packToData 会导致系统库崩溃） */
+  /** 旋转并编码发送：优先 GPU 原地管线，不可用时回退 PixelMap 旋转；节流 + 编码单飞 */
   private rotatePackSend(pm: image.PixelMap): void {
     const now = Date.now();
     const interval = Math.round(1000 / this.fps);
@@ -668,40 +739,60 @@ struct NativePage {
       return;
     }
     this.encoding = true;
+    // 快速路径：GPU 旋转 + 美颜（一次 GL 处理，原地缓冲）
+    const g = this.gpuFrame(pm);
+    if (g !== null) {
+      pm.release();
+      this.packSend(g, false);
+      return;
+    }
+    // 回退路径：旧链路（PixelMap 旋转，无美颜）
     const rot = 90 + (this.rotate180 ? 180 : 0);
     pm.rotate(rot).then(() => {
-      if (!this.packer) {
-        pm.release();
-        this.encoding = false;
-        return;
-      }
-      this.applyBeauty(pm);
-      this.packer.packToData(pm, { 'format': 'image/jpeg', 'quality': this.quality }).then((out: ArrayBuffer) => {
-        pm.release();
-        this.encoding = false;
-        if (this.stopped || !this.wsOpen) {
-          return;
-        }
-        this.lastSendMs = Date.now();
-        this.framesSent += 1;
-        this.framesTotal += 1;
-        this.bytesSent += out.byteLength;
-        this.ws!.send(out).catch(() => {
-          this.wsOpen = false;
-        });
-        this.updatePreview(out);
-        this.maybeStats();
-      }).catch((e: BusinessError) => {
-        pm.release();
-        this.encoding = false;
-        this.framesDropped += 1;
-        hilog.warn(DOMAIN, TAG, 'pack fail %{public}s', this.errMsg(e));
-      });
+      this.packSend(pm, true);
     }).catch((e: BusinessError) => {
       pm.release();
       this.encoding = false;
       this.framesDropped += 1;
       hilog.warn(DOMAIN, TAG, 'rotate fail %{public}s', this.errMsg(e));
+    });
+  }
+
+  /** JPEG 编码并发送；own=true 时编码完成后释放该 PixelMap（缓存输出不释放） */
+  private packSend(pm: image.PixelMap, own: boolean): void {
+    if (!this.packer) {
+      if (own) {
+        pm.release();
+      }
+      this.encoding = false;
+      return;
+    }
+    const t0 = Date.now();
+    this.packer.packToData(pm, { 'format': 'image/jpeg', 'quality': this.quality }).then((out: ArrayBuffer) => {
+      this.tPackAcc += Date.now() - t0;
+      if (own) {
+        pm.release();
+      }
+      this.encoding = false;
+      if (this.stopped || !this.wsOpen) {
+        return;
+      }
+      this.lastSendMs = Date.now();
+      this.framesSent += 1;
+      this.framesTotal += 1;
+      this.bytesSent += out.byteLength;
+      this.ws!.send(out).catch(() => {
+        this.wsOpen = false;
+      });
+      this.updatePreview(out);
+      this.maybeStats();
+    }).catch((e: BusinessError) => {
+      if (own) {
+        pm.release();
+      }
+      this.encoding = false;
+      this.framesDropped += 1;
+      hilog.warn(DOMAIN, TAG, 'pack fail %{public}s', this.errMsg(e));
     });
   }
 
@@ -856,8 +947,17 @@ struct NativePage {
     const now = Date.now();
     if (now - this.lastDiagMs > 3000 && (this.loopReads > 0 || this.loopRejects > 0)) {
       this.lastDiagMs = now;
-      hilog.info(DOMAIN, TAG, 'diag reads=%{public}d rejects=%{public}d sent=%{public}d drop=%{public}d',
-        this.loopReads, this.loopRejects, this.framesSent, this.framesDropped);
+      const n = this.tGpuN > 0 ? this.tGpuN : 1;
+      hilog.info(DOMAIN, TAG,
+        'diag reads=%{public}d rejects=%{public}d sent=%{public}d drop=%{public}d gpuN=%{public}d read=%{public}d native=%{public}d write=%{public}d pack=%{public}d',
+        this.loopReads, this.loopRejects, this.framesSent, this.framesDropped, this.tGpuN,
+        Math.round(this.tReadAcc / n), Math.round(this.tNativeAcc / n),
+        Math.round(this.tWriteAcc / n), Math.round(this.tPackAcc / n));
+      this.tReadAcc = 0;
+      this.tNativeAcc = 0;
+      this.tWriteAcc = 0;
+      this.tPackAcc = 0;
+      this.tGpuN = 0;
     }
     // 推流停止超过 2.5s 时发心跳，让电脑端知道手机还在线
     if (this.wsOpen && !this.stopped && this.lastSendMs > 0 && Date.now() - this.lastSendMs > 2500) {

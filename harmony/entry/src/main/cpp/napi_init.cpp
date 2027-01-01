@@ -2,12 +2,14 @@
 #include <cstring>
 #include "gl_beauty.h"
 
+// process(io: ArrayBuffer, w, h, rot, smooth, whiten, bright) -> boolean
+// io 原地：输入为横屏 RGBA（w×h），输出为竖屏 RGBA（h×w），同一缓冲区
 static napi_value Process(napi_env env, napi_callback_info info) {
-  size_t argc = 6;
-  napi_value args[6] = {nullptr};
+  size_t argc = 7;
+  napi_value args[7] = {nullptr};
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  if (argc < 6) {
-    napi_throw_error(env, nullptr, "nativebeauty.process expects 6 arguments");
+  if (argc < 7) {
+    napi_throw_error(env, nullptr, "nativebeauty.process expects 7 arguments");
     return nullptr;
   }
   void* data = nullptr;
@@ -16,13 +18,14 @@ static napi_value Process(napi_env env, napi_callback_info info) {
     napi_throw_error(env, nullptr, "nativebeauty.process needs ArrayBuffer");
     return nullptr;
   }
-  int32_t w = 0, h = 0;
+  int32_t w = 0, h = 0, rot = 0;
   double smooth = 0, whiten = 0, bright = 0;
   napi_get_value_int32(env, args[1], &w);
   napi_get_value_int32(env, args[2], &h);
-  napi_get_value_double(env, args[3], &smooth);
-  napi_get_value_double(env, args[4], &whiten);
-  napi_get_value_double(env, args[5], &bright);
+  napi_get_value_int32(env, args[3], &rot);
+  napi_get_value_double(env, args[4], &smooth);
+  napi_get_value_double(env, args[5], &whiten);
+  napi_get_value_double(env, args[6], &bright);
   if (w < 2 || h < 2 || w > 4096 || h > 4096) {
     napi_throw_error(env, nullptr, "nativebeauty invalid size");
     return nullptr;
@@ -32,22 +35,14 @@ static napi_value Process(napi_env env, napi_callback_info info) {
     napi_throw_error(env, nullptr, "nativebeauty buffer too small");
     return nullptr;
   }
-  napi_value out = nullptr;
-  void* outData = nullptr;
-  if (napi_create_arraybuffer(env, need, &outData, &out) != napi_ok || !outData) {
-    napi_throw_error(env, nullptr, "nativebeauty alloc output failed");
-    return nullptr;
-  }
   bool ok = BeautyGpu::instance().process(
-    static_cast<const uint8_t*>(data), w, h,
+    static_cast<uint8_t*>(data), w, h, rot,
     static_cast<float>(smooth / 100.0),
     static_cast<float>(whiten / 100.0),
-    static_cast<float>(bright),
-    static_cast<uint8_t*>(outData));
-  if (!ok) {
-    memcpy(outData, data, need);
-  }
-  return out;
+    static_cast<float>(bright));
+  napi_value ret = nullptr;
+  napi_get_boolean(env, ok, &ret);
+  return ret;
 }
 
 static napi_value Init(napi_env env, napi_value exports) {
