@@ -6,6 +6,7 @@ import { webSocket } from '@kit.NetworkKit';
 import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import nativeBeauty from 'libnativebeauty.so';
 
 const TAG = 'PhoneCamNative';
 const DOMAIN = 0x0000;
@@ -622,140 +623,29 @@ struct NativePage {
     });
   }
 
-  /** 实验分支：1/4 降采样盒式模糊磨皮 + 提亮/美白，在旋转后、JPEG 编码前执行 */
+  /** 实验分支：EGL/GLES2 GPU 着色器美颜（半分辨率分离高斯 + 合成美白），在旋转后、JPEG 编码前执行 */
   private applyBeauty(pm: image.PixelMap): void {
     if (!this.beautyOn) {
       return;
     }
-    const a = Math.min(100, Math.max(0, this.beautySmooth)) / 100;
-    const wAmt = Math.min(100, Math.max(0, this.beautyWhiten)) / 100;
-    const bAmt = Math.min(50, Math.max(-50, this.beautyBright)) * 0.6;
-    if (a < 0.02 && wAmt < 0.02 && Math.abs(bAmt) < 1) {
+    if (this.beautySmooth < 2 && this.beautyWhiten < 2 && Math.abs(this.beautyBright) < 1) {
       return;
     }
     try {
       const info = pm.getImageInfoSync();
       const w = info.size.width;
       const h = info.size.height;
-      if (info.pixelFormat !== image.PixelMapFormat.RGBA_8888 &&
-        info.pixelFormat !== image.PixelMapFormat.BGRA_8888) {
+      if (info.pixelFormat !== image.PixelMapFormat.RGBA_8888) {
+        hilog.warn(DOMAIN, TAG, 'gpu beauty skip format %{public}d', info.pixelFormat);
         return;
       }
-      const n = w * h;
-      const buf = new ArrayBuffer(n * 4);
+      const buf = new ArrayBuffer(w * h * 4);
       pm.readPixelsToBufferSync(buf);
-      const src = new Uint8Array(buf);
-      const dst = new Uint8Array(n * 4);
-
-      const dw = Math.max(2, Math.floor(w / 4));
-      const dh = Math.max(2, Math.floor(h / 4));
-      const sz = dw * dh;
-      const blur = new Float32Array(sz * 3);
-      const tmp = new Float32Array(sz * 3);
-      for (let y = 0; y < dh; y++) {
-        const sy = Math.min(h - 1, y * 4 + 2);
-        for (let x = 0; x < dw; x++) {
-          const sx = Math.min(w - 1, x * 4 + 2);
-          const si = (sy * w + sx) * 4;
-          const di = (y * dw + x) * 3;
-          blur[di] = src[si];
-          blur[di + 1] = src[si + 1];
-          blur[di + 2] = src[si + 2];
-        }
-      }
-      // 两轮 1D 分离盒式模糊（水平 + 垂直），近似高斯
-      for (let pass = 0; pass < 2; pass++) {
-        for (let y = 0; y < dh; y++) {
-          for (let x = 0; x < dw; x++) {
-            let r = 0;
-            let g = 0;
-            let b = 0;
-            let c = 0;
-            for (let k = -1; k <= 1; k++) {
-              const xx = x + k;
-              if (xx < 0 || xx >= dw) {
-                continue;
-              }
-              const i = (y * dw + xx) * 3;
-              r += blur[i];
-              g += blur[i + 1];
-              b += blur[i + 2];
-              c++;
-            }
-            const o = (y * dw + x) * 3;
-            tmp[o] = r / c;
-            tmp[o + 1] = g / c;
-            tmp[o + 2] = b / c;
-          }
-        }
-        for (let y = 0; y < dh; y++) {
-          for (let x = 0; x < dw; x++) {
-            let r = 0;
-            let g = 0;
-            let b = 0;
-            let c = 0;
-            for (let k = -1; k <= 1; k++) {
-              const yy = y + k;
-              if (yy < 0 || yy >= dh) {
-                continue;
-              }
-              const i = (yy * dw + x) * 3;
-              r += tmp[i];
-              g += tmp[i + 1];
-              b += tmp[i + 2];
-              c++;
-            }
-            const o = (y * dw + x) * 3;
-            blur[o] = r / c;
-            blur[o + 1] = g / c;
-            blur[o + 2] = b / c;
-          }
-        }
-      }
-      // 双线性上采样混合 + 美白/提亮
-      const mix = a * 0.65;
-      for (let y = 0; y < h; y++) {
-        const fy = (y + 0.5) / 4 - 0.5;
-        let y0 = Math.floor(fy);
-        if (y0 < 0) {
-          y0 = 0;
-        }
-        if (y0 >= dh - 1) {
-          y0 = dh - 2;
-        }
-        const ty = Math.max(0, Math.min(1, fy - y0));
-        for (let x = 0; x < w; x++) {
-          const fx = (x + 0.5) / 4 - 0.5;
-          let x0 = Math.floor(fx);
-          if (x0 < 0) {
-            x0 = 0;
-          }
-          if (x0 >= dw - 1) {
-            x0 = dw - 2;
-          }
-          const tx = Math.max(0, Math.min(1, fx - x0));
-          const i00 = (y0 * dw + x0) * 3;
-          const i10 = i00 + 3;
-          const i01 = i00 + dw * 3;
-          const i11 = i01 + 3;
-          const w00 = (1 - tx) * (1 - ty);
-          const w10 = tx * (1 - ty);
-          const w01 = (1 - tx) * ty;
-          const w11 = tx * ty;
-          const si = (y * w + x) * 4;
-          for (let ch = 0; ch < 3; ch++) {
-            const sm = blur[i00 + ch] * w00 + blur[i10 + ch] * w10 +
-              blur[i01 + ch] * w01 + blur[i11 + ch] * w11;
-            let v = src[si + ch] * (1 - mix) + sm * mix;
-            v = v + (255 - v) * wAmt * 0.25 + bAmt;
-            dst[si + ch] = v < 0 ? 0 : (v > 255 ? 255 : v);
-          }
-          dst[si + 3] = src[si + 3];
-        }
-      }
-      pm.writeAllPixelsFromBufferSync(dst.buffer as ArrayBuffer);
+      const out = nativeBeauty.process(buf, w, h, this.beautySmooth, this.beautyWhiten,
+        this.beautyBright) as ArrayBuffer;
+      pm.writeAllPixelsFromBufferSync(out);
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'beauty fail');
+      hilog.warn(DOMAIN, TAG, 'gpu beauty fail');
     }
   }
 
