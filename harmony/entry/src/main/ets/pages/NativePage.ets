@@ -30,6 +30,7 @@ struct NativePage {
   @State recordingAudio: boolean = false;
   @State facingBack: boolean = true;   // true=后置 / false=前置
   @State switching: boolean = false;   // 相机切换中
+  @State previewPm: image.PixelMap | null = null; // 本机缩略预览（复用推流 JPEG）
 
   private ws: webSocket.WebSocket | null = null;
   private hbTimer: number = -1;
@@ -71,6 +72,8 @@ struct NativePage {
   private stopped: boolean = true;
   private packer: image.ImagePacker | null = null;
   private loopGen: number = 0;         // 收帧循环代数：切相机时作废旧循环，防止双循环并发
+  private previewBusy: boolean = false;
+  private lastPreviewMs: number = 0;
 
   aboutToAppear(): void {
     const ov = AppStorage.get<string>('overrideServer');
@@ -279,6 +282,7 @@ struct NativePage {
     }
     this.stopped = true;
     this.wsOpen = false;
+    this.clearPreview();
     this.stopAudio();
     if (this.hbTimer >= 0) {
       clearInterval(this.hbTimer);
@@ -334,6 +338,7 @@ struct NativePage {
   /** 仅停相机管线（会话/输出/输入/收帧器），WebSocket 与心跳保持不动 */
   private stopCameraOnly(): void {
     this.loopGen += 1;               // 作废旧收帧循环
+    this.clearPreview();
     const recv = this.receiver;
     this.receiver = null;
     this.packer = null;
@@ -631,6 +636,7 @@ struct NativePage {
         this.ws!.send(out).catch(() => {
           this.wsOpen = false;
         });
+        this.updatePreview(out);
         this.maybeStats();
       }).catch((e: BusinessError) => {
         pm.release();
@@ -644,6 +650,47 @@ struct NativePage {
       this.framesDropped += 1;
       hilog.warn(DOMAIN, TAG, 'rotate fail %{public}s', this.errMsg(e));
     });
+  }
+
+  /** 复用已编码的 JPEG 帧生成手机端缩略预览，不新增相机输出、不影响推流稳定性 */
+  private updatePreview(jpeg: ArrayBuffer): void {
+    const now = Date.now();
+    if (this.stopped || this.previewBusy || now - this.lastPreviewMs < 350) {
+      return;
+    }
+    this.previewBusy = true;
+    this.lastPreviewMs = now;
+    try {
+      const copy = new Uint8Array(jpeg.byteLength);
+      copy.set(new Uint8Array(jpeg));
+      const src = image.createImageSource(copy.buffer as ArrayBuffer);
+      const opts: image.DecodingOptions = { 'desiredSize': { 'width': 180, 'height': 320 } };
+      src.createPixelMap(opts).then((pm: image.PixelMap) => {
+        src.release();
+        const old = this.previewPm;
+        this.previewPm = pm;
+        this.previewBusy = false;
+        if (old) {
+          old.release().catch(() => {
+          });
+        }
+      }).catch(() => {
+        src.release();
+        this.previewBusy = false;
+      });
+    } catch (e) {
+      this.previewBusy = false;
+    }
+  }
+
+  private clearPreview(): void {
+    const old = this.previewPm;
+    this.previewPm = null;
+    if (old) {
+      old.release().catch(() => {
+      });
+    }
+    this.previewBusy = false;
   }
 
   /** 启动麦克风采集：48kHz/16bit/单声道 PCM → PCA1+0x01 分片上传（电脑端合成 WAV） */
@@ -837,7 +884,7 @@ struct NativePage {
             .fontSize(14)
             .fontColor('#CBD5E1')
             .margin({ top: 8 })
-          Text('说明：画质/帧率/旋转 180°/镜像均在电脑端控制台调整；录音能力将在阶段三加入')
+          Text('说明：本机为缩略预览，完整画面请看电脑端；画质/帧率/旋转/镜像在电脑端调整')
             .fontSize(12)
             .fontColor('#64748B')
             .margin({ top: 10 })
@@ -856,6 +903,34 @@ struct NativePage {
       .backgroundColor('#111C2E')
       .borderRadius(18)
       .alignItems(HorizontalAlign.Start)
+
+      if (this.phase === 'running') {
+        Stack() {
+          if (this.previewPm) {
+            Image(this.previewPm)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Contain)
+          } else {
+            Text('预览加载中…')
+              .fontSize(13)
+              .fontColor('#64748B')
+          }
+          Text('本机缩略预览')
+            .fontSize(11)
+            .fontColor('#E2E8F0')
+            .backgroundColor('#990B1220')
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(6)
+            .margin({ left: 10, bottom: 10 })
+        }
+        .width('100%')
+        .height(220)
+        .backgroundColor('#000000')
+        .borderRadius(14)
+        .margin({ top: 16 })
+        .align(Alignment.BottomStart)
+      }
 
       Button(this.phase === 'running' ? '运行中…' : (this.phase === 'starting' ? '启动中…' : '启动采集'))
         .width('100%')

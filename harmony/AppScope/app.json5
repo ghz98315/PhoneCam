@@ -2,7 +2,7 @@
   "app": {
     "bundleName": "com.ghz98315.phonecam",
     "vendor": "Engine Dad",
-    "versionCode": 2008002,
+    "versionCode": 2008003,
     "versionName": "2.8.0",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
