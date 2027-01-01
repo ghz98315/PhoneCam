@@ -89,7 +89,10 @@ class Recorder:
         if use_h264:
             cmd = [
                 ff, "-hide_banner", "-loglevel", "error", "-y",
-                "-f", "h264", "-framerate", str(fps), "-i", "pipe:0",
+                # 注意：必须用输入选项 -r（而不是 -framerate）强制帧率。手机硬编码 SPS 带 VUI timing
+                # （30fps 码流被标成 60fps），ffmpeg 会优先信码流时序，-framerate 无效，成片变成 2 倍速；
+                # 实测 -r 放在 -i 之前能覆盖码流时序：154 帧 → 5.13s@30fps 正确。
+                "-r", str(fps), "-f", "h264", "-i", "pipe:0",
                 "-an", "-c:v", "copy", "-movflags", "+faststart", path,
             ]
         else:
@@ -168,7 +171,13 @@ class Recorder:
                 # 直存流没有时间戳，靠输入帧率打 PTS：优先用手机上报的实际帧率（手机按 config.fps 编码），
                 # 其次配置帧率；不用 measured_fps()——它随解码启动会短时偏低（实测 13 vs 实际 30），把成片时长带偏
                 pf = float(getattr(sess, "phone_fps", 0) or 0)
-                fps = int(round(pf if 5 <= pf <= 60 else self.hub.settings.get("fps", 30)))
+                target = int(self.hub.settings.get("fps", 30) or 30)
+                # 与配置帧率相差 3fps 内视为同一档（手机上报常有 ±1 抖动），取配置值保持成片稳定；
+                # 偏差更大（手机被限帧）才用实测值，避免强行按 30fps 打时间戳造成快放/慢放。
+                if 5 <= pf <= 60 and abs(pf - target) > 3:
+                    fps = int(round(pf))
+                else:
+                    fps = target
             else:
                 fps = int(round(self.hub.measured_fps() or self.hub.settings.get("fps", 30)))
             fps = max(5, min(60, fps))
