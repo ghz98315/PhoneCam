@@ -9,7 +9,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import nativeBeauty from 'libnativebeauty.so';
 import nativeCam from 'libnativecam.so';
 
-const H264_PROBE: boolean = true;
+const USE_NATIVE_H264: boolean = true;
 
 const TAG = 'PhoneCamNative';
 const DOMAIN = 0x0000;
@@ -79,12 +79,12 @@ struct NativePage {
   private loopGen: number = 0;         // 收帧循环代数：切相机时作废旧循环，防止双循环并发
   private previewBusy: boolean = false;
   private lastPreviewMs: number = 0;
-  // 实验分支：原生端美颜参数（由电脑端 config.beauty 下发）
+  // 原生端美颜参数（由电脑端 config.beauty 下发）
   private beautyOn: boolean = true;
   private beautySmooth: number = 30;
   private beautyWhiten: number = 16;
   private beautyBright: number = 0;
-  // 实验分支：GPU 原地管线（横屏读入 → GL 旋转+美颜 → 竖屏写出，复用缓冲）
+  // 旧 GPU 原地管线缓冲（JPEG 回退路径保留）
   private ioBuf: ArrayBuffer | null = null;
   private outPm: image.PixelMap | null = null;
   private outPmW: number = 0;
@@ -146,7 +146,7 @@ struct NativePage {
         this.hbTick();
       }, 1500);
     }
-    if (H264_PROBE) {
+    if (USE_NATIVE_H264) {
       this.startProbe();
       return;
     }
@@ -548,7 +548,7 @@ struct NativePage {
       }
     } catch (e) {
     }
-    if (H264_PROBE) {
+    if (USE_NATIVE_H264) {
       try {
         nativeCam.stop();
       } catch (e) {
@@ -618,7 +618,7 @@ struct NativePage {
       }
     } catch (e) {
     }
-    if (H264_PROBE) {
+    if (USE_NATIVE_H264) {
       try {
         nativeCam.stop();
       } catch (e) {
@@ -639,7 +639,7 @@ struct NativePage {
     this.statusText = '正在切换摄像头…';
     this.stopCameraOnly();
     this.facingBack = !this.facingBack;
-    const reopen = H264_PROBE ? this.openCameraProbe() : this.openCamera();
+    const reopen = USE_NATIVE_H264 ? this.openCameraProbe() : this.openCamera();
     reopen.then(() => {
       this.switching = false;
       this.statusText = '已连接 · ' + (this.facingBack ? '后置' : '前置') +
@@ -758,7 +758,7 @@ struct NativePage {
         }
       } catch (e) {
       }
-      if (H264_PROBE) {
+      if (USE_NATIVE_H264) {
         this.pushCamConfig();
       }
     } else if (t === 'record') {
@@ -1198,7 +1198,7 @@ struct NativePage {
       this.tPackAcc = 0;
       this.tGpuN = 0;
     }
-    if (H264_PROBE && now - this.lastDiagMs > 3000 && this.phase === 'running') {
+    if (USE_NATIVE_H264 && now - this.lastDiagMs > 3000 && this.phase === 'running') {
       this.lastDiagMs = now;
       try {
         hilog.info(DOMAIN, TAG, 'probe %{public}s', nativeCam.stat() as string);

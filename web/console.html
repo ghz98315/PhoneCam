@@ -214,7 +214,6 @@ input[type=range]::-webkit-slider-thumb{
 .brow2 .val{width:30px;flex:none;text-align:right;color:#cfe0ef;font-size:12.5px;font-variant-numeric:tabular-nums}
 #beautyBody{transition:opacity .15s}
 #beautyBody.disabled{opacity:.4;pointer-events:none}
-#beautyCard.beauty-na .card-h .switch,#beautyCard.beauty-na #presetChips,#beautyCard.beauty-na #beautyBody{opacity:.4;pointer-events:none}
 .vhint{margin:8px 0 0;font-size:11.5px;color:var(--dim);line-height:1.5}
 .dirrow{display:flex;gap:8px;align-items:center;margin-top:6px}
 .dirrow input[type=text]{flex:1;min-width:0;height:36px;padding:0 10px;border-radius:9px;border:1px solid var(--line2);
@@ -401,7 +400,6 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
         <h3>人像美颜<span class="sub">手机端实时生效，可与手机面板双向同步</span></h3>
         <label class="switch"><input type="checkbox" id="swBeauty"><span class="sl"></span></label>
       </div>
-      <div class="meta" id="beautyHint" style="display:none;margin:8px 0 4px;color:#FBBF24">当前为原生模式（Camera Kit）：美颜仅在网页模式生效，切回网页模式即可使用</div>
       <div class="chips2" id="presetChips">
         <button data-preset="natural">自然</button>
         <button data-preset="fair">白皙</button>
@@ -448,7 +446,7 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
     </div>
   </aside>
 </main>
-<footer>PhoneCam PC v2.8.0 · 开发 Engine Dad · 局域网直连，画面不经过任何云端服务器 · 本地数据目录：recordings / captures</footer>
+<footer>PhoneCam PC v2.9.0 · 开发 Engine Dad · 局域网直连，画面不经过任何云端服务器 · 本地数据目录：recordings / captures</footer>
 <div id="toast"></div>
 
 <script>
@@ -621,11 +619,6 @@ footer{padding:0 24px 20px;color:var(--dim);font-size:12px;text-align:center}
     document.querySelectorAll("#segFps button").forEach(function(b){ b.classList.toggle("on", Number(b.dataset.v) === Number(set.fps)); });
     document.querySelectorAll("#segVmode button").forEach(function(b){ b.classList.toggle("on", b.dataset.v === (vcam.mode || "landscape")); });
     document.querySelectorAll("#segRotate button").forEach(function(b){ b.classList.toggle("on", Number(b.dataset.v) === Number(set.rotate || 0)); });
-
-    /* 原生模式由 Camera Kit 直出 JPEG，不经过网页 WebGL 美颜，给出明确提示并禁用面板 */
-    var nativeMode = !!(st.phone && st.phone.device === 'harmony');
-    $("beautyHint").style.display = nativeMode ? "block" : "none";
-    $("beautyCard").classList.toggle("beauty-na", nativeMode);
 
     /* 美颜控件同步（不打断正在拖动的滑块） */
     var be = set.beauty || {};

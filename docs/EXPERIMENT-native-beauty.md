@@ -1,8 +1,8 @@
 # 实验记录：原生模式手机端 CPU 美颜（分支 exp/native-beauty）
 
 日期：2027-01-01
-状态：**失败 / 不建议继续沿此路径投入**
-隔离方式：独立 git worktree `D:\github\PhoneCam-exp-beauty`，分支 `exp/native-beauty`，未合并 `main`、未 push。
+状态：**第一阶段 CPU 美颜失败；第五阶段 GPU + H.264 统一管线验证通过，已合回 `main`（2.9.0）**
+隔离方式：研发期间位于独立 git worktree `D:\github\PhoneCam-exp-beauty`，分支 `exp/native-beauty`；验证通过后已合并 `main`。下文保留各阶段原始记录与踩坑。
 
 ## 目标
 
