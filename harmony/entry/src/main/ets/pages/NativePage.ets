@@ -6,6 +6,10 @@ import { webSocket } from '@kit.NetworkKit';
 import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import nativeBeauty from 'libnativebeauty.so';
+import nativeCam from 'libnativecam.so';
+
+const H264_PROBE: boolean = true;
 
 const TAG = 'PhoneCamNative';
 const DOMAIN = 0x0000;
@@ -38,6 +42,7 @@ struct NativePage {
   private receiver: image.ImageReceiver | null = null;
   private camInput: camera.CameraInput | null = null;
   private previewOut: camera.PreviewOutput | null = null;
+  private encOut: camera.VideoOutput | null = null;
   private session: camera.CaptureSession | null = null;
 
   // 运行参数（config 下发可变）
@@ -74,6 +79,29 @@ struct NativePage {
   private loopGen: number = 0;         // 收帧循环代数：切相机时作废旧循环，防止双循环并发
   private previewBusy: boolean = false;
   private lastPreviewMs: number = 0;
+  // 实验分支：原生端美颜参数（由电脑端 config.beauty 下发）
+  private beautyOn: boolean = true;
+  private beautySmooth: number = 30;
+  private beautyWhiten: number = 16;
+  private beautyBright: number = 0;
+  // 实验分支：GPU 原地管线（横屏读入 → GL 旋转+美颜 → 竖屏写出，复用缓冲）
+  private ioBuf: ArrayBuffer | null = null;
+  private outPm: image.PixelMap | null = null;
+  private outPmW: number = 0;
+  private outPmH: number = 0;
+  private gpuOk: boolean = true;
+  private gpuFail: number = 0;
+  // 分段计时（ms 累计，供 diag 日志定位瓶颈）
+  private tReadAcc: number = 0;
+  private tNativeAcc: number = 0;
+  private tWriteAcc: number = 0;
+  private tPackAcc: number = 0;
+  private tGpuN: number = 0;
+  // 实验：原生 H.264 硬编探针
+  private probeTimer: number = -1;
+  private probeFrames: number = 0;
+  private probeBytes: number = 0;
+  private probeT0: number = 0;
 
   aboutToAppear(): void {
     const ov = AppStorage.get<string>('overrideServer');
@@ -118,6 +146,10 @@ struct NativePage {
         this.hbTick();
       }, 1500);
     }
+    if (H264_PROBE) {
+      this.startProbe();
+      return;
+    }
     this.requestPerms().then(() => {
       this.openCamera().then(() => {
         this.connectWs();
@@ -125,6 +157,194 @@ struct NativePage {
         this.fail('相机启动失败：' + this.errMsg(e));
       });
     });
+  }
+
+  // ---------- 实验：原生 H.264 硬编探针（相机 YUV Surface → AVCodec → PCV1 → ws） ----------
+
+  private startProbe(): void {
+    this.requestPerms().then(() => {
+      this.openCameraProbe().then(() => {
+        this.connectWs();
+      }).catch((e: BusinessError | Error) => {
+        this.fail('H.264 探针启动失败：' + this.errMsg(e));
+      });
+    });
+  }
+
+  private openCameraProbe(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const ctx = this.hostCtx();
+      if (!ctx) {
+        reject(new Error('no context'));
+        return;
+      }
+      const cm = camera.getCameraManager(ctx);
+      const devices = cm.getSupportedCameras();
+      if (devices.length === 0) {
+        reject(new Error('没有可用相机'));
+        return;
+      }
+      const want = this.facingBack ? camera.CameraPosition.CAMERA_POSITION_BACK
+        : camera.CameraPosition.CAMERA_POSITION_FRONT;
+      let dev: camera.CameraDevice | null = null;
+      for (let i = 0; i < devices.length; i++) {
+        if (devices[i].connectionType === camera.ConnectionType.CAMERA_CONNECTION_BUILT_IN
+          && devices[i].cameraPosition === want) {
+          dev = devices[i];
+          break;
+        }
+      }
+      if (dev === null) {
+        for (let i = 0; i < devices.length; i++) {
+          if (devices[i].connectionType === camera.ConnectionType.CAMERA_CONNECTION_BUILT_IN) {
+            dev = devices[i];
+            break;
+          }
+        }
+      }
+      if (dev === null) {
+        dev = devices[0];
+      }
+      const cap = cm.getSupportedOutputCapability(dev, camera.SceneMode.NORMAL_VIDEO);
+      const profiles = cap.videoProfiles;
+      let best: camera.VideoProfile | null = null;
+      let bestDiff = Number.MAX_SAFE_INTEGER;
+      for (let i = 0; i < profiles.length; i++) {
+        if (profiles[i].format !== camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP) {
+          continue;
+        }
+        const diff = Math.abs(profiles[i].size.width - this.maxWidth);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = profiles[i];
+        }
+      }
+      if (best === null) {
+        reject(new Error('相机录像流不支持 YUV_420_SP 输出'));
+        return;
+      }
+      const rw = best.size.width;
+      const rh = best.size.height;
+      // 统一管线：相机横屏 rw×rh → GL 旋转+美颜 → 竖屏 rh×rw 送编码器
+      const sid = nativeCam.start(rw, rh, rh, rw, 30, 2500, 2000) as string;
+      if (!sid || sid.length === 0 || sid.startsWith('ERR')) {
+        reject(new Error('H.264 管线启动失败：' + sid));
+        return;
+      }
+      this.pushCamConfig();
+      hilog.info(DOMAIN, TAG, 'cam pipe surface %{public}s for %{public}dx%{public}d -> %{public}dx%{public}d',
+        sid, rw, rh, rh, rw);
+      const input = cm.createCameraInput(dev);
+      this.camInput = input;
+      input.open().then(() => {
+        const out = cm.createVideoOutput(best!, sid);
+        this.encOut = out;
+        const ses = cm.createCaptureSession();
+        this.session = ses;
+        ses.beginConfig();
+        ses.addInput(input);
+        ses.addOutput(out);
+        ses.commitConfig().then(() => {
+          ses.start().then(() => {
+            try {
+              out.start();
+            } catch (e) {
+            }
+            this.sensorW = rw;
+            this.sensorH = rh;
+            this.frameW = rh;
+            this.frameH = rw;
+            this.hello();
+            this.startProbePump();
+            this.phase = 'running';
+            this.statusText = '已连接 · H.264 GL 直编 竖屏 ' + rh + '×' + rw;
+            resolve();
+          }).catch((e: BusinessError) => {
+            reject(e);
+          });
+        }).catch((e: BusinessError) => {
+          reject(e);
+        });
+      }).catch((e: BusinessError) => {
+        reject(e);
+      });
+    });
+  }
+
+  private startProbePump(): void {
+    this.probeT0 = Date.now();
+    this.probeFrames = 0;
+    this.probeBytes = 0;
+    this.framesTotal = 0;
+    this.bytesSent = 0;
+    this.lastStatMs = 0;
+    if (this.probeTimer >= 0) {
+      clearInterval(this.probeTimer);
+    }
+    this.probeTimer = setInterval(() => {
+      if (this.stopped) {
+        return;
+      }
+      for (let i = 0; i < 12; i++) {
+        const pkt = nativeCam.poll() as ArrayBuffer | null;
+        if (!pkt) {
+          break;
+        }
+        this.probeFrames += 1;
+        this.probeBytes += pkt.byteLength;
+        if (this.wsOpen && this.ws) {
+          this.ws.send(pkt).catch(() => {
+            this.wsOpen = false;
+          });
+          this.framesSent += 1;
+          this.framesTotal += 1;
+          this.bytesSent += pkt.byteLength;
+        }
+      }
+      const pv = nativeCam.preview() as ArrayBuffer | null;
+      if (pv) {
+        this.updatePreviewRgba(pv);
+      }
+      this.maybeStats();
+    }, 3);
+  }
+
+  /** 把电脑端配置（美颜/旋转）下发给原生 GL 管线（运行中热更新） */
+  private pushCamConfig(): void {
+    try {
+      nativeCam.config(Math.round(this.beautySmooth), Math.round(this.beautyWhiten),
+        Math.round(this.beautyBright), this.beautyOn ? 1 : 0, this.rotate180 ? 1 : 0);
+    } catch (e) {
+    }
+  }
+
+  /** 原生 GL 管线回读的缩略预览（RGBA，180×按比例）→ PixelMap */
+  private updatePreviewRgba(buf: ArrayBuffer): void {
+    try {
+      const pw = 180;
+      let ph = Math.round(180 * this.frameH / Math.max(1, this.frameW));
+      ph = Math.max(2, ph - (ph % 2));
+      if (buf.byteLength < pw * ph * 4) {
+        return;
+      }
+      const opts: image.InitializationOptions = {
+        'size': { 'width': pw, 'height': ph },
+        'srcPixelFormat': image.PixelMapFormat.RGBA_8888,
+        'pixelFormat': image.PixelMapFormat.RGBA_8888,
+        'alphaType': image.AlphaType.OPAQUE,
+        'editable': false
+      };
+      const pm = image.createPixelMapSync(buf, opts);
+      const old = this.previewPm;
+      this.previewPm = pm;
+      if (old) {
+        try {
+          old.release();
+        } catch (e) {
+        }
+      }
+    } catch (e) {
+    }
   }
 
   private hostCtx(): common.UIAbilityContext {
@@ -283,6 +503,11 @@ struct NativePage {
     this.stopped = true;
     this.wsOpen = false;
     this.clearPreview();
+    this.releaseGpu();
+    if (this.probeTimer >= 0) {
+      clearInterval(this.probeTimer);
+      this.probeTimer = -1;
+    }
     this.stopAudio();
     if (this.hbTimer >= 0) {
       clearInterval(this.hbTimer);
@@ -306,6 +531,12 @@ struct NativePage {
     } catch (e) {
     }
     try {
+      if (this.encOut) {
+        this.encOut.release();
+      }
+    } catch (e) {
+    }
+    try {
       if (this.camInput) {
         this.camInput.close();
       }
@@ -317,6 +548,12 @@ struct NativePage {
       }
     } catch (e) {
     }
+    if (H264_PROBE) {
+      try {
+        nativeCam.stop();
+      } catch (e) {
+      }
+    }
     try {
       if (this.ws) {
         this.ws.close();
@@ -325,6 +562,7 @@ struct NativePage {
     }
     this.session = null;
     this.previewOut = null;
+    this.encOut = null;
     this.camInput = null;
     this.receiver = null;
     this.ws = null;
@@ -339,6 +577,11 @@ struct NativePage {
   private stopCameraOnly(): void {
     this.loopGen += 1;               // 作废旧收帧循环
     this.clearPreview();
+    this.releaseGpu();
+    if (this.probeTimer >= 0) {
+      clearInterval(this.probeTimer);
+      this.probeTimer = -1;
+    }
     const recv = this.receiver;
     this.receiver = null;
     this.packer = null;
@@ -358,6 +601,12 @@ struct NativePage {
     } catch (e) {
     }
     try {
+      if (this.encOut) {
+        this.encOut.release();
+      }
+    } catch (e) {
+    }
+    try {
       if (this.camInput) {
         this.camInput.close();
       }
@@ -369,8 +618,15 @@ struct NativePage {
       }
     } catch (e) {
     }
+    if (H264_PROBE) {
+      try {
+        nativeCam.stop();
+      } catch (e) {
+      }
+    }
     this.session = null;
     this.previewOut = null;
+    this.encOut = null;
     this.camInput = null;
   }
 
@@ -383,7 +639,8 @@ struct NativePage {
     this.statusText = '正在切换摄像头…';
     this.stopCameraOnly();
     this.facingBack = !this.facingBack;
-    this.openCamera().then(() => {
+    const reopen = H264_PROBE ? this.openCameraProbe() : this.openCamera();
+    reopen.then(() => {
       this.switching = false;
       this.statusText = '已连接 · ' + (this.facingBack ? '后置' : '前置') +
         ' · 竖屏 ' + this.frameW + '×' + this.frameH;
@@ -480,6 +737,29 @@ struct NativePage {
       }
       if (msg['mirror'] !== undefined) {
         this.mirror = msg['mirror'] === 'true';
+      }
+      // 实验分支：解析电脑端美颜配置
+      try {
+        const raw = JSON.parse(text) as Record<string, Object>;
+        const b = raw['beauty'] as Record<string, Object>;
+        if (b) {
+          if (b['on'] !== undefined) {
+            this.beautyOn = String(b['on']) === 'true';
+          }
+          if (b['smooth'] !== undefined) {
+            this.beautySmooth = Number(b['smooth']);
+          }
+          if (b['whiten'] !== undefined) {
+            this.beautyWhiten = Number(b['whiten']);
+          }
+          if (b['brightness'] !== undefined) {
+            this.beautyBright = Number(b['brightness']);
+          }
+        }
+      } catch (e) {
+      }
+      if (H264_PROBE) {
+        this.pushCamConfig();
       }
     } else if (t === 'record') {
       // 录制开关：true → 启动麦克风 PCM 上传（PCA1+0x01）；false → 停止
@@ -597,7 +877,89 @@ struct NativePage {
     });
   }
 
-  /** 旋转（90°+可选180°）并编码发送；节流 + 编码单飞（并发 packToData 会导致系统库崩溃） */
+  /** 释放 GPU 管线复用的缓冲与输出 PixelMap（切相机/停止时调用，并复位失败计数） */
+  private releaseGpu(): void {
+    this.ioBuf = null;
+    const old = this.outPm;
+    this.outPm = null;
+    this.outPmW = 0;
+    this.outPmH = 0;
+    if (old) {
+      old.release().catch(() => {
+      });
+    }
+    this.gpuOk = true;
+    this.gpuFail = 0;
+  }
+
+  /**
+   * 实验分支第二阶段：GPU 原地管线
+   * 横屏 RGBA 读入复用缓冲 → 单次 GL 处理（旋转 90°/270° + 磨皮 + 美白提亮）→ 写回复用竖屏 PixelMap。
+   * 替代旧路径：PixelMap.rotate() 全帧重采样 + 每帧新分配/拷贝 2 个 3.7MB ArrayBuffer。
+   * 返回竖屏 PixelMap（缓存复用，调用方不得 release）；不可用或失败返回 null（走旧链路回退）。
+   */
+  private gpuFrame(pm: image.PixelMap): image.PixelMap | null {
+    if (!this.gpuOk) {
+      return null;
+    }
+    try {
+      const info = pm.getImageInfoSync();
+      const W = info.size.width;
+      const H = info.size.height;
+      if (info.pixelFormat !== image.PixelMapFormat.RGBA_8888 || W < 2 || H < 2) {
+        return null;
+      }
+      const need = W * H * 4;
+      if (!this.ioBuf || this.ioBuf.byteLength !== need) {
+        this.ioBuf = new ArrayBuffer(need);
+      }
+      if (!this.outPm || this.outPmW !== H || this.outPmH !== W) {
+        if (this.outPm) {
+          this.outPm.release().catch(() => {
+          });
+        }
+        this.outPm = image.createPixelMapSync({
+          'size': { 'width': H, 'height': W },
+          'pixelFormat': image.PixelMapFormat.RGBA_8888,
+          'editable': true
+        });
+        this.outPmW = H;
+        this.outPmH = W;
+      }
+      const on = this.beautyOn &&
+        (this.beautySmooth >= 2 || this.beautyWhiten >= 2 || Math.abs(this.beautyBright) >= 1);
+      const t0 = Date.now();
+      pm.readPixelsToBufferSync(this.ioBuf);
+      const t1 = Date.now();
+      const ok = nativeBeauty.process(this.ioBuf, W, H, this.rotate180 ? 2 : 1,
+        on ? this.beautySmooth : 0, on ? this.beautyWhiten : 0, on ? this.beautyBright : 0) as boolean;
+      const t2 = Date.now();
+      if (!ok) {
+        hilog.warn(DOMAIN, TAG, 'gpu process failed');
+        this.gpuFail += 1;
+        if (this.gpuFail >= 3) {
+          this.gpuOk = false;
+        }
+        return null;
+      }
+      this.outPm!.writeAllPixelsFromBufferSync(this.ioBuf);
+      const t3 = Date.now();
+      this.tReadAcc += t1 - t0;
+      this.tNativeAcc += t2 - t1;
+      this.tWriteAcc += t3 - t2;
+      this.tGpuN += 1;
+      return this.outPm;
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'gpu frame fail %{public}s', this.errMsg(e as BusinessError));
+      this.gpuFail += 1;
+      if (this.gpuFail >= 3) {
+        this.gpuOk = false;
+      }
+      return null;
+    }
+  }
+
+  /** 旋转并编码发送：优先 GPU 原地管线，不可用时回退 PixelMap 旋转；节流 + 编码单飞 */
   private rotatePackSend(pm: image.PixelMap): void {
     const now = Date.now();
     const interval = Math.round(1000 / this.fps);
@@ -616,39 +978,60 @@ struct NativePage {
       return;
     }
     this.encoding = true;
+    // 快速路径：GPU 旋转 + 美颜（一次 GL 处理，原地缓冲）
+    const g = this.gpuFrame(pm);
+    if (g !== null) {
+      pm.release();
+      this.packSend(g, false);
+      return;
+    }
+    // 回退路径：旧链路（PixelMap 旋转，无美颜）
     const rot = 90 + (this.rotate180 ? 180 : 0);
     pm.rotate(rot).then(() => {
-      if (!this.packer) {
-        pm.release();
-        this.encoding = false;
-        return;
-      }
-      this.packer.packToData(pm, { 'format': 'image/jpeg', 'quality': this.quality }).then((out: ArrayBuffer) => {
-        pm.release();
-        this.encoding = false;
-        if (this.stopped || !this.wsOpen) {
-          return;
-        }
-        this.lastSendMs = Date.now();
-        this.framesSent += 1;
-        this.framesTotal += 1;
-        this.bytesSent += out.byteLength;
-        this.ws!.send(out).catch(() => {
-          this.wsOpen = false;
-        });
-        this.updatePreview(out);
-        this.maybeStats();
-      }).catch((e: BusinessError) => {
-        pm.release();
-        this.encoding = false;
-        this.framesDropped += 1;
-        hilog.warn(DOMAIN, TAG, 'pack fail %{public}s', this.errMsg(e));
-      });
+      this.packSend(pm, true);
     }).catch((e: BusinessError) => {
       pm.release();
       this.encoding = false;
       this.framesDropped += 1;
       hilog.warn(DOMAIN, TAG, 'rotate fail %{public}s', this.errMsg(e));
+    });
+  }
+
+  /** JPEG 编码并发送；own=true 时编码完成后释放该 PixelMap（缓存输出不释放） */
+  private packSend(pm: image.PixelMap, own: boolean): void {
+    if (!this.packer) {
+      if (own) {
+        pm.release();
+      }
+      this.encoding = false;
+      return;
+    }
+    const t0 = Date.now();
+    this.packer.packToData(pm, { 'format': 'image/jpeg', 'quality': this.quality }).then((out: ArrayBuffer) => {
+      this.tPackAcc += Date.now() - t0;
+      if (own) {
+        pm.release();
+      }
+      this.encoding = false;
+      if (this.stopped || !this.wsOpen) {
+        return;
+      }
+      this.lastSendMs = Date.now();
+      this.framesSent += 1;
+      this.framesTotal += 1;
+      this.bytesSent += out.byteLength;
+      this.ws!.send(out).catch(() => {
+        this.wsOpen = false;
+      });
+      this.updatePreview(out);
+      this.maybeStats();
+    }).catch((e: BusinessError) => {
+      if (own) {
+        pm.release();
+      }
+      this.encoding = false;
+      this.framesDropped += 1;
+      hilog.warn(DOMAIN, TAG, 'pack fail %{public}s', this.errMsg(e));
     });
   }
 
@@ -780,7 +1163,7 @@ struct NativePage {
       return;
     }
     const fps = Math.round(this.framesTotal * 1000 / dt * 100) / 100;
-    const kbps = Math.round(this.bytesSent * 8 / dt / 1000 * 10) / 10;
+    const kbps = Math.round(this.bytesSent * 8 / dt * 10) / 10;   // 字节×8 / 毫秒 = kbps
     this.lastStatMs = now;
     this.framesTotal = 0;
     this.bytesSent = 0;
@@ -789,7 +1172,8 @@ struct NativePage {
     this.statFrames += Math.round(fps);
     this.statusText = '已连接 · ' + (this.facingBack ? '后置' : '前置') +
       ' · 竖屏 ' + this.frameW + '×' + this.frameH +
-      (this.rotate180 ? ' · 旋转180°' : '');
+      (this.rotate180 ? ' · 旋转180°' : '') +
+      (this.beautyOn ? ' · 美颜' + Math.round(this.beautySmooth) + '/' + Math.round(this.beautyWhiten) : ' · 美颜关');
     this.sendText(JSON.stringify({
       'type': 'stats', 'fps': fps, 'kbps': kbps, 'drop': this.framesDropped,
       'w': this.frameW, 'h': this.frameH, 'device': 'harmony'
@@ -802,8 +1186,24 @@ struct NativePage {
     const now = Date.now();
     if (now - this.lastDiagMs > 3000 && (this.loopReads > 0 || this.loopRejects > 0)) {
       this.lastDiagMs = now;
-      hilog.info(DOMAIN, TAG, 'diag reads=%{public}d rejects=%{public}d sent=%{public}d drop=%{public}d',
-        this.loopReads, this.loopRejects, this.framesSent, this.framesDropped);
+      const n = this.tGpuN > 0 ? this.tGpuN : 1;
+      hilog.info(DOMAIN, TAG,
+        'diag reads=%{public}d rejects=%{public}d sent=%{public}d drop=%{public}d gpuN=%{public}d read=%{public}d native=%{public}d write=%{public}d pack=%{public}d',
+        this.loopReads, this.loopRejects, this.framesSent, this.framesDropped, this.tGpuN,
+        Math.round(this.tReadAcc / n), Math.round(this.tNativeAcc / n),
+        Math.round(this.tWriteAcc / n), Math.round(this.tPackAcc / n));
+      this.tReadAcc = 0;
+      this.tNativeAcc = 0;
+      this.tWriteAcc = 0;
+      this.tPackAcc = 0;
+      this.tGpuN = 0;
+    }
+    if (H264_PROBE && now - this.lastDiagMs > 3000 && this.phase === 'running') {
+      this.lastDiagMs = now;
+      try {
+        hilog.info(DOMAIN, TAG, 'probe %{public}s', nativeCam.stat() as string);
+      } catch (e) {
+      }
     }
     // 推流停止超过 2.5s 时发心跳，让电脑端知道手机还在线
     if (this.wsOpen && !this.stopped && this.lastSendMs > 0 && Date.now() - this.lastSendMs > 2500) {
@@ -869,7 +1269,7 @@ struct NativePage {
         .fontWeight(FontWeight.Bold)
         .fontColor('#F8FAFC')
         .margin({ top: 40 })
-      Text(this.server + ' · 明文 ws · JPEG 帧推流')
+      Text(this.server + ' · 明文 ws · H.264 硬编直推')
         .fontSize(13)
         .fontColor('#94A3B8')
         .margin({ top: 6 })
