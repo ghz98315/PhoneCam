@@ -74,6 +74,11 @@ struct NativePage {
   private loopGen: number = 0;         // 收帧循环代数：切相机时作废旧循环，防止双循环并发
   private previewBusy: boolean = false;
   private lastPreviewMs: number = 0;
+  // 实验分支：原生端美颜参数（由电脑端 config.beauty 下发）
+  private beautyOn: boolean = true;
+  private beautySmooth: number = 30;
+  private beautyWhiten: number = 16;
+  private beautyBright: number = 0;
 
   aboutToAppear(): void {
     const ov = AppStorage.get<string>('overrideServer');
@@ -481,6 +486,26 @@ struct NativePage {
       if (msg['mirror'] !== undefined) {
         this.mirror = msg['mirror'] === 'true';
       }
+      // 实验分支：解析电脑端美颜配置
+      try {
+        const raw = JSON.parse(text) as Record<string, Object>;
+        const b = raw['beauty'] as Record<string, Object>;
+        if (b) {
+          if (b['on'] !== undefined) {
+            this.beautyOn = String(b['on']) === 'true';
+          }
+          if (b['smooth'] !== undefined) {
+            this.beautySmooth = Number(b['smooth']);
+          }
+          if (b['whiten'] !== undefined) {
+            this.beautyWhiten = Number(b['whiten']);
+          }
+          if (b['brightness'] !== undefined) {
+            this.beautyBright = Number(b['brightness']);
+          }
+        }
+      } catch (e) {
+      }
     } else if (t === 'record') {
       // 录制开关：true → 启动麦克风 PCM 上传（PCA1+0x01）；false → 停止
       const on = String(msg['on']) === 'true';
@@ -597,6 +622,143 @@ struct NativePage {
     });
   }
 
+  /** 实验分支：1/4 降采样盒式模糊磨皮 + 提亮/美白，在旋转后、JPEG 编码前执行 */
+  private applyBeauty(pm: image.PixelMap): void {
+    if (!this.beautyOn) {
+      return;
+    }
+    const a = Math.min(100, Math.max(0, this.beautySmooth)) / 100;
+    const wAmt = Math.min(100, Math.max(0, this.beautyWhiten)) / 100;
+    const bAmt = Math.min(50, Math.max(-50, this.beautyBright)) * 0.6;
+    if (a < 0.02 && wAmt < 0.02 && Math.abs(bAmt) < 1) {
+      return;
+    }
+    try {
+      const info = pm.getImageInfoSync();
+      const w = info.size.width;
+      const h = info.size.height;
+      if (info.pixelFormat !== image.PixelMapFormat.RGBA_8888 &&
+        info.pixelFormat !== image.PixelMapFormat.BGRA_8888) {
+        return;
+      }
+      const n = w * h;
+      const buf = new ArrayBuffer(n * 4);
+      pm.readPixelsToBufferSync(buf);
+      const src = new Uint8Array(buf);
+      const dst = new Uint8Array(n * 4);
+
+      const dw = Math.max(2, Math.floor(w / 4));
+      const dh = Math.max(2, Math.floor(h / 4));
+      const sz = dw * dh;
+      const blur = new Float32Array(sz * 3);
+      const tmp = new Float32Array(sz * 3);
+      for (let y = 0; y < dh; y++) {
+        const sy = Math.min(h - 1, y * 4 + 2);
+        for (let x = 0; x < dw; x++) {
+          const sx = Math.min(w - 1, x * 4 + 2);
+          const si = (sy * w + sx) * 4;
+          const di = (y * dw + x) * 3;
+          blur[di] = src[si];
+          blur[di + 1] = src[si + 1];
+          blur[di + 2] = src[si + 2];
+        }
+      }
+      // 两轮 1D 分离盒式模糊（水平 + 垂直），近似高斯
+      for (let pass = 0; pass < 2; pass++) {
+        for (let y = 0; y < dh; y++) {
+          for (let x = 0; x < dw; x++) {
+            let r = 0;
+            let g = 0;
+            let b = 0;
+            let c = 0;
+            for (let k = -1; k <= 1; k++) {
+              const xx = x + k;
+              if (xx < 0 || xx >= dw) {
+                continue;
+              }
+              const i = (y * dw + xx) * 3;
+              r += blur[i];
+              g += blur[i + 1];
+              b += blur[i + 2];
+              c++;
+            }
+            const o = (y * dw + x) * 3;
+            tmp[o] = r / c;
+            tmp[o + 1] = g / c;
+            tmp[o + 2] = b / c;
+          }
+        }
+        for (let y = 0; y < dh; y++) {
+          for (let x = 0; x < dw; x++) {
+            let r = 0;
+            let g = 0;
+            let b = 0;
+            let c = 0;
+            for (let k = -1; k <= 1; k++) {
+              const yy = y + k;
+              if (yy < 0 || yy >= dh) {
+                continue;
+              }
+              const i = (yy * dw + x) * 3;
+              r += tmp[i];
+              g += tmp[i + 1];
+              b += tmp[i + 2];
+              c++;
+            }
+            const o = (y * dw + x) * 3;
+            blur[o] = r / c;
+            blur[o + 1] = g / c;
+            blur[o + 2] = b / c;
+          }
+        }
+      }
+      // 双线性上采样混合 + 美白/提亮
+      const mix = a * 0.65;
+      for (let y = 0; y < h; y++) {
+        const fy = (y + 0.5) / 4 - 0.5;
+        let y0 = Math.floor(fy);
+        if (y0 < 0) {
+          y0 = 0;
+        }
+        if (y0 >= dh - 1) {
+          y0 = dh - 2;
+        }
+        const ty = Math.max(0, Math.min(1, fy - y0));
+        for (let x = 0; x < w; x++) {
+          const fx = (x + 0.5) / 4 - 0.5;
+          let x0 = Math.floor(fx);
+          if (x0 < 0) {
+            x0 = 0;
+          }
+          if (x0 >= dw - 1) {
+            x0 = dw - 2;
+          }
+          const tx = Math.max(0, Math.min(1, fx - x0));
+          const i00 = (y0 * dw + x0) * 3;
+          const i10 = i00 + 3;
+          const i01 = i00 + dw * 3;
+          const i11 = i01 + 3;
+          const w00 = (1 - tx) * (1 - ty);
+          const w10 = tx * (1 - ty);
+          const w01 = (1 - tx) * ty;
+          const w11 = tx * ty;
+          const si = (y * w + x) * 4;
+          for (let ch = 0; ch < 3; ch++) {
+            const sm = blur[i00 + ch] * w00 + blur[i10 + ch] * w10 +
+              blur[i01 + ch] * w01 + blur[i11 + ch] * w11;
+            let v = src[si + ch] * (1 - mix) + sm * mix;
+            v = v + (255 - v) * wAmt * 0.25 + bAmt;
+            dst[si + ch] = v < 0 ? 0 : (v > 255 ? 255 : v);
+          }
+          dst[si + 3] = src[si + 3];
+        }
+      }
+      pm.writeAllPixelsFromBufferSync(dst.buffer as ArrayBuffer);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'beauty fail');
+    }
+  }
+
   /** 旋转（90°+可选180°）并编码发送；节流 + 编码单飞（并发 packToData 会导致系统库崩溃） */
   private rotatePackSend(pm: image.PixelMap): void {
     const now = Date.now();
@@ -623,6 +785,7 @@ struct NativePage {
         this.encoding = false;
         return;
       }
+      this.applyBeauty(pm);
       this.packer.packToData(pm, { 'format': 'image/jpeg', 'quality': this.quality }).then((out: ArrayBuffer) => {
         pm.release();
         this.encoding = false;
@@ -789,7 +952,8 @@ struct NativePage {
     this.statFrames += Math.round(fps);
     this.statusText = '已连接 · ' + (this.facingBack ? '后置' : '前置') +
       ' · 竖屏 ' + this.frameW + '×' + this.frameH +
-      (this.rotate180 ? ' · 旋转180°' : '');
+      (this.rotate180 ? ' · 旋转180°' : '') +
+      (this.beautyOn ? ' · 美颜' + Math.round(this.beautySmooth) + '/' + Math.round(this.beautyWhiten) : ' · 美颜关');
     this.sendText(JSON.stringify({
       'type': 'stats', 'fps': fps, 'kbps': kbps, 'drop': this.framesDropped,
       'w': this.frameW, 'h': this.frameH, 'device': 'harmony'

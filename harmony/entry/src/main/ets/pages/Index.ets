@@ -317,7 +317,7 @@ struct Index {
       .margin({ top: 24 })
       .alignItems(HorizontalAlign.Start)
 
-      Text('HAP v2.8.0 · 开发 Engine Dad')
+      Text('HAP v2.8.0-beauty-lab · 开发 Engine Dad')
         .fontSize(12)
         .fontColor('#64748B')
         .width('100%')
