@@ -88,3 +88,7 @@
 5. **文档**：新增本变更说明与 `docs/MANUAL-TEST-PLAN-2.8.0.md` 人工实操测试方案。
 
 最终资产 SHA256：`PhoneCam.exe` b465f2de…、`PhoneCamSetup.exe` 36df25f9…。
+
+### 2.8.0 后续修订（2027-01-01，commit 8b8ec36）
+
+- **原生模式手机端缩略预览窗**：复用推流前已编码的 JPEG 帧解码为 `desiredSize 180×320` 的 `PixelMap`（350ms 节流、单飞异步、旧帧及时 release），不新增相机 PreviewOutput，规避缓冲饥饿；停止/切换相机时清空预览。真机验证：后置/前置画面均正确显示、切换无残影、推流帧率 7–9fps 与改动前持平。HAP `versionCode` 2008003。
