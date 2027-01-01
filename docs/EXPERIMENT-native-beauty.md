@@ -150,3 +150,55 @@
 5. 下一阶段方案：相机 → `OH_NativeImage`(OES 纹理，把其 surfaceId 交给相机) → GL（旋转 CCW90 + 美颜）→ 渲染到编码器 NativeWindow（`OH_NativeWindow_CreateNativeWindowFromSurfaceId` + `eglCreateWindowSurface`）→ AVCodec → PCV1，一并进行方向、美颜与 30fps。备选：手机发横屏流、PC 端 RawFeed/h264in 加旋转滤镜。
 
 验后已卸载实验版（2009010）并重装正式版 2008003；新装后首次需在弹窗点「允许」授予相机/麦克风权限（坐标约 789,1445，两次）；正式版已恢复推流（JPEG ~8.7fps），设置恢复默认（record_dir=Downloads、rotate 0、beauty 30/16/0）。
+
+---
+
+## 第五阶段：原生 H.264 统一 GL 管线（相机 → OES 纹理 → GL 旋转+美颜 → 编码器 Surface → 30fps 打通）
+
+目标：在第四阶段「相机直送编码器 30fps」的基础上补齐**旋转（竖屏）、美颜、手机缩略预览、前后摄切换**，同时修掉录制 2 倍速问题。实现为独立原生库 `libnativecam.so`（`harmony/entry/src/main/cpp/cam_pipe.cpp`，约 1000 行），`NativePage.ets` 原生路径改为调用它（`nativeCam.start / config / poll / preview / stat / stop`）。
+
+### 管线结构
+
+```
+相机 VideoOutput（NORMAL_VIDEO，YUV_420_SP 1280×720，surface = NativeImage 的 surfaceId）
+  → OH_NativeImage（OES 外部纹理，onFrameAvailable 唤醒渲染线程）
+  → GLES3（Maleoon 920C，单线程渲染，每帧 ~6ms）：
+       P0  取样 OES + 方向映射（CCW90 竖屏 / 再加 180°，shader 内 u_rot，不再用 PixelMap.rotate）
+       P1/P2  半分辨率分离高斯（横 + 纵）
+       P3  合成：磨皮 mix、美白、提亮（参数原子变量热更新）
+       P4  拷贝到编码器窗口（eglCreateWindowSurface 的 EGLSurface，eglSwapBuffers 送帧）
+       P5  每 300ms 回读 180×320 RGBA 作手机缩略预览
+  → OH_VideoEncoder（AVC Main / VBR / 2500kbps / GOP 2000ms）输出 Annex-B
+  → 回调拼 PCV1 包入队 → ArkTS 3ms 定时器 poll() → WS 发送 → PC 端 H264Ingest（零改动）
+```
+
+### 本轮踩坑与修复
+
+1. **`eglCreateWindowSurface(编码器 NativeWindow)` 返回 `EGL_BAD_MATCH (0x3009)`**
+   - 先对编码器窗口 `OH_NativeWindow_NativeWindowHandleOpt(win, SET_BUFFER_GEOMETRY, outW, outH)`（否则后续 eglSwapBuffers 会 BAD_ALLOC，官方 FAQ 明确要求）。
+   - 真正的坑：原 EGLConfig 属性没有 `EGL_ALPHA_SIZE 8`，选出的配置与该窗口格式（GET_FORMAT=12，RGBA_8888）不匹配。
+   - 解决：改为 `eglGetConfigs` 枚举全部 25 个配置逐个尝试 `eglCreateWindowSurface`，第 0 个（r8g8b8a8）即成功。
+2. **画面镜面（自拍文字左右颠倒）**：P0 映射 `c = (1-s.y, s.x)` 实际是沿副对角线的**反射**（det=-1），竖屏构图看似正常但左右颠倒（前摄外套字样 "SNOWFLYING" 被拍成镜像可证）。改为 `c = (1-s.y, 1-s.x)`（真 CCW90 旋转）；`u_rot=1`（旋转 180°）对应 `c = (s.y, s.x)`。修正后前摄文字正常可读、后摄左右也一致。
+3. **手机上报 kbps 偏小 1000 倍**（显示 2.5 kbps）：`bytesSent*8/dt/1000` 多除了一次 1000（字节×8 / 毫秒 = kbps），改为 `bytesSent*8/dt`，实测上报 2.2–3.3 Mbps，与 PC 端线速一致。
+4. **录制 2 倍速**（30fps 码流录成 60fps、时长减半）：鸿蒙硬件编码器写出的 SPS 带 VUI timing，ffmpeg 优先信码流时序，输入端 `-framerate` 无效；改为输入选项 **`-r <fps>` 放在 `-i` 之前**（PC 端 `app/recorder.py`），154 帧从 1.67s 恢复为 5.13s@30fps。录制帧率取值同时改为：手机上报帧率与配置帧率相差 ≤3 时用配置值（消除 ±1 抖动导致的时长偏差）。
+
+### 真机验证（nova CRS-AL00，后置/前置均测，实验版 2009015）
+
+| 项目 | 结果 |
+|---|---|
+| 手机上报 | 29.9–31 fps，2.2–3.3 Mbps，codec=h264 |
+| PC stream | 28–30 fps，2.2–2.8 Mbps（目标 2500，命中） |
+| 虚拟摄像头直通 | `raw_frames` ≈ +30/s，`jpeg_frames` 冻结不变 |
+| GL 耗时 | render 5.1–6.8 ms/帧，swap 2.0–2.8 ms，90 帧/3s 稳定；`updErr=0` |
+| 编码输出 | 30fps（110.8s 共 3306 帧） |
+| 旋转 180° | 快照与基准旋转 180° ncc=1.000，与基准 0.391/0.499 |
+| 美颜三档 | 高频能量 关 1.58 > 默认(30/16) 1.32 > 强(90/60/20) 0.76；均值 131.1 → 132.3 → 135.8 |
+| 前后摄切换 | 切前摄 6s 后 29.97fps/2.66Mbps，切回后 29.9fps，画面正常 |
+| 录制（直存+麦克风） | h264 720×1280 **30/1 fps**，141 帧 / 4.70s + AAC 48k 立体声 4.69s（另两次 5.0s/5.8s 同样 30fps） |
+| 画面方向 | 前摄自拍文字 "SNOWFLYING" 正向可读、人脸朝上；后摄房间构图正常 |
+
+### 现状与遗留
+
+- 实验分支 `exp/native-beauty`（`D://github//PhoneCam-exp-beauty`）已具备完整原生 H.264 管线；手机当前装的是实验版 2009015（应用名 PhoneCam Lab）。
+- PC 端 `app/recorder.py` 的两处修改（`-r` 帧率覆盖、帧率取值策略）在 **main 工作区**，属通用修复（网页 H.264 直存同样受益），待 main 提交；`dist\PhoneCam.exe` 尚未重打包，合并后需重新构建并升级安装。
+- 待决定：是否将 exp 分支合回 main 作为正式的原生模式（合并后原生模式从 8.6fps JPEG 升级为 30fps H.264 GL 管线；HAP 版本号、应用名需改回正式）。

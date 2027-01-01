@@ -7,7 +7,7 @@ import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import nativeBeauty from 'libnativebeauty.so';
-import nativeH264 from 'libnativeh264.so';
+import nativeCam from 'libnativecam.so';
 
 const H264_PROBE: boolean = true;
 
@@ -225,12 +225,15 @@ struct NativePage {
       }
       const rw = best.size.width;
       const rh = best.size.height;
-      const sid = nativeH264.encStart(rw, rh, 30, 2500, 2000) as string;
-      if (!sid || sid.length === 0) {
-        reject(new Error('H.264 编码器启动失败'));
+      // 统一管线：相机横屏 rw×rh → GL 旋转+美颜 → 竖屏 rh×rw 送编码器
+      const sid = nativeCam.start(rw, rh, rh, rw, 30, 2500, 2000) as string;
+      if (!sid || sid.length === 0 || sid.startsWith('ERR')) {
+        reject(new Error('H.264 管线启动失败：' + sid));
         return;
       }
-      hilog.info(DOMAIN, TAG, 'probe enc surface %{public}s for %{public}dx%{public}d', sid, rw, rh);
+      this.pushCamConfig();
+      hilog.info(DOMAIN, TAG, 'cam pipe surface %{public}s for %{public}dx%{public}d -> %{public}dx%{public}d',
+        sid, rw, rh, rh, rw);
       const input = cm.createCameraInput(dev);
       this.camInput = input;
       input.open().then(() => {
@@ -249,12 +252,12 @@ struct NativePage {
             }
             this.sensorW = rw;
             this.sensorH = rh;
-            this.frameW = rw;
-            this.frameH = rh;
+            this.frameW = rh;
+            this.frameH = rw;
             this.hello();
             this.startProbePump();
             this.phase = 'running';
-            this.statusText = '已连接 · H.264 探针 ' + rw + '×' + rh;
+            this.statusText = '已连接 · H.264 GL 直编 竖屏 ' + rh + '×' + rw;
             resolve();
           }).catch((e: BusinessError) => {
             reject(e);
@@ -283,7 +286,7 @@ struct NativePage {
         return;
       }
       for (let i = 0; i < 12; i++) {
-        const pkt = nativeH264.encPoll() as ArrayBuffer | null;
+        const pkt = nativeCam.poll() as ArrayBuffer | null;
         if (!pkt) {
           break;
         }
@@ -298,8 +301,50 @@ struct NativePage {
           this.bytesSent += pkt.byteLength;
         }
       }
+      const pv = nativeCam.preview() as ArrayBuffer | null;
+      if (pv) {
+        this.updatePreviewRgba(pv);
+      }
       this.maybeStats();
     }, 3);
+  }
+
+  /** 把电脑端配置（美颜/旋转）下发给原生 GL 管线（运行中热更新） */
+  private pushCamConfig(): void {
+    try {
+      nativeCam.config(Math.round(this.beautySmooth), Math.round(this.beautyWhiten),
+        Math.round(this.beautyBright), this.beautyOn ? 1 : 0, this.rotate180 ? 1 : 0);
+    } catch (e) {
+    }
+  }
+
+  /** 原生 GL 管线回读的缩略预览（RGBA，180×按比例）→ PixelMap */
+  private updatePreviewRgba(buf: ArrayBuffer): void {
+    try {
+      const pw = 180;
+      let ph = Math.round(180 * this.frameH / Math.max(1, this.frameW));
+      ph = Math.max(2, ph - (ph % 2));
+      if (buf.byteLength < pw * ph * 4) {
+        return;
+      }
+      const opts: image.InitializationOptions = {
+        'size': { 'width': pw, 'height': ph },
+        'srcPixelFormat': image.PixelMapFormat.RGBA_8888,
+        'pixelFormat': image.PixelMapFormat.RGBA_8888,
+        'alphaType': image.AlphaType.OPAQUE,
+        'editable': false
+      };
+      const pm = image.createPixelMapSync(buf, opts);
+      const old = this.previewPm;
+      this.previewPm = pm;
+      if (old) {
+        try {
+          old.release();
+        } catch (e) {
+        }
+      }
+    } catch (e) {
+    }
   }
 
   private hostCtx(): common.UIAbilityContext {
@@ -463,12 +508,6 @@ struct NativePage {
       clearInterval(this.probeTimer);
       this.probeTimer = -1;
     }
-    if (H264_PROBE) {
-      try {
-        nativeH264.encStop();
-      } catch (e) {
-      }
-    }
     this.stopAudio();
     if (this.hbTimer >= 0) {
       clearInterval(this.hbTimer);
@@ -508,6 +547,12 @@ struct NativePage {
         this.receiver.release();
       }
     } catch (e) {
+    }
+    if (H264_PROBE) {
+      try {
+        nativeCam.stop();
+      } catch (e) {
+      }
     }
     try {
       if (this.ws) {
@@ -573,6 +618,12 @@ struct NativePage {
       }
     } catch (e) {
     }
+    if (H264_PROBE) {
+      try {
+        nativeCam.stop();
+      } catch (e) {
+      }
+    }
     this.session = null;
     this.previewOut = null;
     this.encOut = null;
@@ -588,7 +639,8 @@ struct NativePage {
     this.statusText = '正在切换摄像头…';
     this.stopCameraOnly();
     this.facingBack = !this.facingBack;
-    this.openCamera().then(() => {
+    const reopen = H264_PROBE ? this.openCameraProbe() : this.openCamera();
+    reopen.then(() => {
       this.switching = false;
       this.statusText = '已连接 · ' + (this.facingBack ? '后置' : '前置') +
         ' · 竖屏 ' + this.frameW + '×' + this.frameH;
@@ -705,6 +757,9 @@ struct NativePage {
           }
         }
       } catch (e) {
+      }
+      if (H264_PROBE) {
+        this.pushCamConfig();
       }
     } else if (t === 'record') {
       // 录制开关：true → 启动麦克风 PCM 上传（PCA1+0x01）；false → 停止
@@ -1108,7 +1163,7 @@ struct NativePage {
       return;
     }
     const fps = Math.round(this.framesTotal * 1000 / dt * 100) / 100;
-    const kbps = Math.round(this.bytesSent * 8 / dt / 1000 * 10) / 10;
+    const kbps = Math.round(this.bytesSent * 8 / dt * 10) / 10;   // 字节×8 / 毫秒 = kbps
     this.lastStatMs = now;
     this.framesTotal = 0;
     this.bytesSent = 0;
@@ -1146,7 +1201,7 @@ struct NativePage {
     if (H264_PROBE && now - this.lastDiagMs > 3000 && this.phase === 'running') {
       this.lastDiagMs = now;
       try {
-        hilog.info(DOMAIN, TAG, 'probe %{public}s', nativeH264.encStat() as string);
+        hilog.info(DOMAIN, TAG, 'probe %{public}s', nativeCam.stat() as string);
       } catch (e) {
       }
     }
@@ -1214,7 +1269,7 @@ struct NativePage {
         .fontWeight(FontWeight.Bold)
         .fontColor('#F8FAFC')
         .margin({ top: 40 })
-      Text(this.server + ' · 明文 ws · JPEG 帧推流')
+      Text(this.server + ' · 明文 ws · H.264 硬编直推')
         .fontSize(13)
         .fontColor('#94A3B8')
         .margin({ top: 6 })

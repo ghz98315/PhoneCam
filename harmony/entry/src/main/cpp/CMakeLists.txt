@@ -22,3 +22,20 @@ target_link_libraries(nativeh264
   libnative_media_core.so
   libnative_window.so
 )
+
+add_library(nativecam SHARED
+  cam_pipe.cpp
+)
+
+target_include_directories(nativecam PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nativecam
+  libace_napi.z.so
+  libhilog_ndk.z.so
+  libEGL.so
+  libGLESv3.so
+  libnative_image.so
+  libnative_window.so
+  libnative_media_venc.so
+  libnative_media_codecbase.so
+  libnative_media_core.so
+)
