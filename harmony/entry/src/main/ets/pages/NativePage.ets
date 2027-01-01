@@ -7,6 +7,9 @@ import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import nativeBeauty from 'libnativebeauty.so';
+import nativeH264 from 'libnativeh264.so';
+
+const H264_PROBE: boolean = true;
 
 const TAG = 'PhoneCamNative';
 const DOMAIN = 0x0000;
@@ -39,6 +42,7 @@ struct NativePage {
   private receiver: image.ImageReceiver | null = null;
   private camInput: camera.CameraInput | null = null;
   private previewOut: camera.PreviewOutput | null = null;
+  private encOut: camera.VideoOutput | null = null;
   private session: camera.CaptureSession | null = null;
 
   // 运行参数（config 下发可变）
@@ -93,6 +97,11 @@ struct NativePage {
   private tWriteAcc: number = 0;
   private tPackAcc: number = 0;
   private tGpuN: number = 0;
+  // 实验：原生 H.264 硬编探针
+  private probeTimer: number = -1;
+  private probeFrames: number = 0;
+  private probeBytes: number = 0;
+  private probeT0: number = 0;
 
   aboutToAppear(): void {
     const ov = AppStorage.get<string>('overrideServer');
@@ -137,6 +146,10 @@ struct NativePage {
         this.hbTick();
       }, 1500);
     }
+    if (H264_PROBE) {
+      this.startProbe();
+      return;
+    }
     this.requestPerms().then(() => {
       this.openCamera().then(() => {
         this.connectWs();
@@ -144,6 +157,149 @@ struct NativePage {
         this.fail('相机启动失败：' + this.errMsg(e));
       });
     });
+  }
+
+  // ---------- 实验：原生 H.264 硬编探针（相机 YUV Surface → AVCodec → PCV1 → ws） ----------
+
+  private startProbe(): void {
+    this.requestPerms().then(() => {
+      this.openCameraProbe().then(() => {
+        this.connectWs();
+      }).catch((e: BusinessError | Error) => {
+        this.fail('H.264 探针启动失败：' + this.errMsg(e));
+      });
+    });
+  }
+
+  private openCameraProbe(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const ctx = this.hostCtx();
+      if (!ctx) {
+        reject(new Error('no context'));
+        return;
+      }
+      const cm = camera.getCameraManager(ctx);
+      const devices = cm.getSupportedCameras();
+      if (devices.length === 0) {
+        reject(new Error('没有可用相机'));
+        return;
+      }
+      const want = this.facingBack ? camera.CameraPosition.CAMERA_POSITION_BACK
+        : camera.CameraPosition.CAMERA_POSITION_FRONT;
+      let dev: camera.CameraDevice | null = null;
+      for (let i = 0; i < devices.length; i++) {
+        if (devices[i].connectionType === camera.ConnectionType.CAMERA_CONNECTION_BUILT_IN
+          && devices[i].cameraPosition === want) {
+          dev = devices[i];
+          break;
+        }
+      }
+      if (dev === null) {
+        for (let i = 0; i < devices.length; i++) {
+          if (devices[i].connectionType === camera.ConnectionType.CAMERA_CONNECTION_BUILT_IN) {
+            dev = devices[i];
+            break;
+          }
+        }
+      }
+      if (dev === null) {
+        dev = devices[0];
+      }
+      const cap = cm.getSupportedOutputCapability(dev, camera.SceneMode.NORMAL_VIDEO);
+      const profiles = cap.videoProfiles;
+      let best: camera.VideoProfile | null = null;
+      let bestDiff = Number.MAX_SAFE_INTEGER;
+      for (let i = 0; i < profiles.length; i++) {
+        if (profiles[i].format !== camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP) {
+          continue;
+        }
+        const diff = Math.abs(profiles[i].size.width - this.maxWidth);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = profiles[i];
+        }
+      }
+      if (best === null) {
+        reject(new Error('相机录像流不支持 YUV_420_SP 输出'));
+        return;
+      }
+      const rw = best.size.width;
+      const rh = best.size.height;
+      const sid = nativeH264.encStart(rw, rh, 30, 2500, 2000) as string;
+      if (!sid || sid.length === 0) {
+        reject(new Error('H.264 编码器启动失败'));
+        return;
+      }
+      hilog.info(DOMAIN, TAG, 'probe enc surface %{public}s for %{public}dx%{public}d', sid, rw, rh);
+      const input = cm.createCameraInput(dev);
+      this.camInput = input;
+      input.open().then(() => {
+        const out = cm.createVideoOutput(best!, sid);
+        this.encOut = out;
+        const ses = cm.createCaptureSession();
+        this.session = ses;
+        ses.beginConfig();
+        ses.addInput(input);
+        ses.addOutput(out);
+        ses.commitConfig().then(() => {
+          ses.start().then(() => {
+            try {
+              out.start();
+            } catch (e) {
+            }
+            this.sensorW = rw;
+            this.sensorH = rh;
+            this.frameW = rw;
+            this.frameH = rh;
+            this.hello();
+            this.startProbePump();
+            this.phase = 'running';
+            this.statusText = '已连接 · H.264 探针 ' + rw + '×' + rh;
+            resolve();
+          }).catch((e: BusinessError) => {
+            reject(e);
+          });
+        }).catch((e: BusinessError) => {
+          reject(e);
+        });
+      }).catch((e: BusinessError) => {
+        reject(e);
+      });
+    });
+  }
+
+  private startProbePump(): void {
+    this.probeT0 = Date.now();
+    this.probeFrames = 0;
+    this.probeBytes = 0;
+    this.framesTotal = 0;
+    this.bytesSent = 0;
+    this.lastStatMs = 0;
+    if (this.probeTimer >= 0) {
+      clearInterval(this.probeTimer);
+    }
+    this.probeTimer = setInterval(() => {
+      if (this.stopped) {
+        return;
+      }
+      for (let i = 0; i < 12; i++) {
+        const pkt = nativeH264.encPoll() as ArrayBuffer | null;
+        if (!pkt) {
+          break;
+        }
+        this.probeFrames += 1;
+        this.probeBytes += pkt.byteLength;
+        if (this.wsOpen && this.ws) {
+          this.ws.send(pkt).catch(() => {
+            this.wsOpen = false;
+          });
+          this.framesSent += 1;
+          this.framesTotal += 1;
+          this.bytesSent += pkt.byteLength;
+        }
+      }
+      this.maybeStats();
+    }, 3);
   }
 
   private hostCtx(): common.UIAbilityContext {
@@ -303,6 +459,16 @@ struct NativePage {
     this.wsOpen = false;
     this.clearPreview();
     this.releaseGpu();
+    if (this.probeTimer >= 0) {
+      clearInterval(this.probeTimer);
+      this.probeTimer = -1;
+    }
+    if (H264_PROBE) {
+      try {
+        nativeH264.encStop();
+      } catch (e) {
+      }
+    }
     this.stopAudio();
     if (this.hbTimer >= 0) {
       clearInterval(this.hbTimer);
@@ -326,6 +492,12 @@ struct NativePage {
     } catch (e) {
     }
     try {
+      if (this.encOut) {
+        this.encOut.release();
+      }
+    } catch (e) {
+    }
+    try {
       if (this.camInput) {
         this.camInput.close();
       }
@@ -345,6 +517,7 @@ struct NativePage {
     }
     this.session = null;
     this.previewOut = null;
+    this.encOut = null;
     this.camInput = null;
     this.receiver = null;
     this.ws = null;
@@ -360,6 +533,10 @@ struct NativePage {
     this.loopGen += 1;               // 作废旧收帧循环
     this.clearPreview();
     this.releaseGpu();
+    if (this.probeTimer >= 0) {
+      clearInterval(this.probeTimer);
+      this.probeTimer = -1;
+    }
     const recv = this.receiver;
     this.receiver = null;
     this.packer = null;
@@ -379,6 +556,12 @@ struct NativePage {
     } catch (e) {
     }
     try {
+      if (this.encOut) {
+        this.encOut.release();
+      }
+    } catch (e) {
+    }
+    try {
       if (this.camInput) {
         this.camInput.close();
       }
@@ -392,6 +575,7 @@ struct NativePage {
     }
     this.session = null;
     this.previewOut = null;
+    this.encOut = null;
     this.camInput = null;
   }
 
@@ -958,6 +1142,13 @@ struct NativePage {
       this.tWriteAcc = 0;
       this.tPackAcc = 0;
       this.tGpuN = 0;
+    }
+    if (H264_PROBE && now - this.lastDiagMs > 3000 && this.phase === 'running') {
+      this.lastDiagMs = now;
+      try {
+        hilog.info(DOMAIN, TAG, 'probe %{public}s', nativeH264.encStat() as string);
+      } catch (e) {
+      }
     }
     // 推流停止超过 2.5s 时发心跳，让电脑端知道手机还在线
     if (this.wsOpen && !this.stopped && this.lastSendMs > 0 && Date.now() - this.lastSendMs > 2500) {

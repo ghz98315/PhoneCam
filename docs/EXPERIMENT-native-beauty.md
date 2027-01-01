@@ -112,3 +112,41 @@
 - 第三阶段把「读像素 → GL 处理 → 写像素」的三次 CPU 搬运压到最小（读 1ms、写 1ms、GL 约 12ms），GPU 美颜的帧率代价降到与正式版基线同一水平（7–9 fps 对 7–10 fps，差异在场景波动范围内）。
 - 原生模式剩余瓶颈是每帧 JPEG 编码（约 35–55ms）与相机 JPEG 解码，和是否美颜无关。若要再上帧率（目标 25–30fps），下一步应把逐帧 JPEG 换成硬件 H.264（AVCodec Surface 输入，走 PC 端已有的 `PCV1` H.264 接收/直通链路），而不是继续在像素拷贝上抠。
 - 实验代码保留在 `exp/native-beauty` 分支（未合并 main、未 push）。验后已卸载实验 HAP 并恢复正式版（2008003，设置恢复默认：rotate 0、beauty 30/16/0）。
+
+---
+
+## 第四阶段：原生模式硬件 H.264 编码探针（30fps 打通）
+
+动机：第三阶段后原生模式帧率上限卡在 JPEG 编解码（pack 35–55ms/帧）。本轮验证「相机 → AVCodec 硬编 → PCV1 → PC 现有 H.264 管线」端到端可行性与实际帧率。
+
+### 实现（`harmony/entry/src/main/cpp/h264_probe.cpp` → `libnativeh264.so`；`NativePage.ets` 探针路径）
+
+- 原生模块导出 `encStart(w,h,fps,kbps,gopMs) -> surfaceId`、`encPoll() -> PCV1 包`、`encStat()`、`encStop()`；用 OH_VideoEncoder（surface 模式，OMX/AVC，Main，VBR，GOP 2000ms）编码。
+- 相机改用 `getSupportedOutputCapability(dev, SceneMode.NORMAL_VIDEO)` + `videoProfiles`（`CAMERA_FORMAT_YUV_420_SP`，1280×720）+ `createVideoOutput(profile, encoderSurfaceId)`，相机直接把 NV21 帧写入编码器 surface（零 CPU 拷贝、零美颜/旋转）。
+- 输出回调里按 `AVCODEC_BUFFER_FLAGS_CODEC_DATA` 缓存 SPS/PPS，IDR 关键帧前拼上；输出本身已是 Annex-B（`00 00 00 01 67/68…`、关键帧 `…65…`），直接按 `PCV1 + flag + [SPS/PPS] + Annex-B` 打包；ArkTS 3ms 定时器 `encPoll` 轮询 → `ws.send`，PC 端 `H264Ingest` 代码零改动接入。
+
+### 踩坑（都已验证）
+
+1. `OH_VideoEncoder_GetSurface` 必须在 `Configure` 之后、`Prepare` 之前调用；放到 `Prepare` 之后全部返回 0 但**编码器不出帧**（frames=0）。
+2. 相机侧必须用 `createVideoOutput(videoProfile, sid)`（NORMAL_VIDEO 能力）；用 `createPreviewOutput(previewProfile, sid)` 指向编码器 surface 同样不出帧。
+3. `OH_MD_KEY_BITRATE` 是 int64：必须 `OH_AVFormat_SetLongValue`；用 `SetIntValue` 会被忽略（码率漂到 ~9 Mbps），改后 stream kbps=2500 精确命中目标。
+
+### 真机实测（nova CRS-AL00，后置 1280×720 视频流）
+
+| 指标 | 结果 |
+|---|---|
+| 手机上报 fps | 29.9 / 30.0 / 29.0 |
+| PC stream fps / kbps | 30.0 / 2500（目标 2500） |
+| 虚拟摄像头 | `raw_frames` 约 +33/秒（H.264 直通在线），`jpeg_frames` 不再增长 |
+| 快照（H.264→ffmpeg→JPEG） | 720p 正常解码出图 |
+| 录制（直存不转码） | 4.5s 录得 `h264 + aac`（麦克风音频正常） |
+
+### 发现 / 待解决
+
+1. **录制时长/帧率异常**：直存 4.5s 得到 100 帧、ffprobe 报 `r_frame_rate=60`、duration 1.67s（播放 2 倍速）。原因指向编码器 SPS 带 VUI timing（被 ffmpeg 判为 60fps），与 PC 录制器 `-framerate 30` 不一致。下一阶段需在手机端（编码器时序配置）或 PC 录制器（忽略码流 timing / 重新打散时间戳）修正后再启用原生 H.264 录制。
+2. **方向**：相机视频流是横屏 1280×720，实测 `CCW90` 后与正式版竖屏画面同向（ncc 0.753 vs CW90 0.061）——与旧 JPEG 预览流（需 CW90）方向相反，后续接入旋转时以此为准。
+3. **颜色**：设置了 `NV21`（与相机 `YUV_420_SP=NV21` 一致），与正式版同场景平均色同属暖色调，未见 U/V 互换迹象（未做严格色卡校验）。
+4. 尚无：旋转、美颜、手机缩略预览、配置变更/切换摄像头/重连处理。
+5. 下一阶段方案：相机 → `OH_NativeImage`(OES 纹理，把其 surfaceId 交给相机) → GL（旋转 CCW90 + 美颜）→ 渲染到编码器 NativeWindow（`OH_NativeWindow_CreateNativeWindowFromSurfaceId` + `eglCreateWindowSurface`）→ AVCodec → PCV1，一并进行方向、美颜与 30fps。备选：手机发横屏流、PC 端 RawFeed/h264in 加旋转滤镜。
+
+验后已卸载实验版（2009010）并重装正式版 2008003；新装后首次需在弹窗点「允许」授予相机/麦克风权限（坐标约 789,1445，两次）；正式版已恢复推流（JPEG ~8.7fps），设置恢复默认（record_dir=Downloads、rotate 0、beauty 30/16/0）。
